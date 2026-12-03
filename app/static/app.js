@@ -35,6 +35,19 @@
         }));
         localStorage.setItem('pomoAuto', String(state.auto));
     }
+    // 집중 한 번을 서버에 남긴다(2026-12-03). (CWK)일상 점검표가 이 합계를 실제 공부 시간으로 쓴다.
+    // 탭이 닫히는 중에도 가도록 keepalive. 실패해도 화면 동작에는 영향이 없다.
+    function logFocus(endedAt, completed) {
+        if (!state.startedAt || !state.slotStart) return;
+        try {
+            fetch('/pomo/log', {
+                method: 'POST', keepalive: true,
+                headers: { 'Content-Type': 'application/json' },
+                body: JSON.stringify({ slot: state.slotStart, started_at: state.startedAt,
+                                       ended_at: endedAt, completed: !!completed }),
+            }).catch(() => {});
+        } catch (e) {}
+    }
     function restore() {
         try {
             const raw = JSON.parse(localStorage.getItem('pomoState') || '{}');
@@ -43,6 +56,10 @@
                 state.startedAt = raw.startedAt || 0;
                 state.endsAt = raw.endsAt || 0;
                 state.slotStart = raw.slotStart || '';
+                // 화면이 닫힌 사이 끝난 집중은 다 채운 것으로 남긴다
+                if (state.phase === 'FOCUS' && state.endsAt && Date.now() >= state.endsAt) {
+                    logFocus(state.endsAt, true);
+                }
                 // 종료시각이 지난 세션은 즉시 정리
                 if (!state.endsAt || Date.now() >= state.endsAt) state.phase = 'IDLE';
             }
@@ -287,6 +304,8 @@
     // '한 일' 칸은 저절로 열지 않는다(슬롯의 '한' 버튼으로 직접 열어 적는다).
     function endFocus(auto) {
         const finished = state.slotStart;
+        const now = Date.now();
+        logFocus(Math.min(now, state.endsAt), now >= state.endsAt - 1000);
         if (settingOn('pomo_end_alarm', true)) bell();
         const resting = startBreak(finished);
         notify('집중 완료', resting ? `휴식 ${breakMin()}분`
@@ -298,6 +317,7 @@
         else if (state.phase === 'BREAK') stop();
     }
     function stop() {
+        if (state.phase === 'FOCUS') logFocus(Date.now(), false);
         state.phase = 'IDLE';
         state.startedAt = 0;
         state.endsAt = 0;

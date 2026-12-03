@@ -804,6 +804,31 @@ async def save_field(request: Request):
     return JSONResponse({"ok": True})
 
 
+# -- 포모도로 집중 기록 ------------------------------------------------------
+
+
+@router.post("/pomo/log")
+async def pomo_log(request: Request):
+    """집중 한 번을 남긴다. 시각은 화면이 보낸 epoch 밀리초, 길이는 서버가 다시 잰다(0~30분)."""
+    try:
+        body = await request.json()
+        slot = str(body.get("slot") or "")[:5]
+        start = datetime.fromtimestamp(int(body["started_at"]) / 1000, KST)
+        end = datetime.fromtimestamp(int(body["ended_at"]) / 1000, KST)
+    except (ValueError, KeyError, TypeError):
+        return JSONResponse({"ok": False, "error": "bad"}, status_code=400)
+    minutes = int(round((end - start).total_seconds() / 60))
+    if len(slot) != 5 or slot[2] != ":" or not 1 <= minutes <= 30:
+        return JSONResponse({"ok": False, "error": "skip"}, status_code=400)
+    with get_conn() as conn:
+        conn.execute(
+            "INSERT OR IGNORE INTO pomo_log (date, slot, started_at, ended_at, minutes, completed) "
+            "VALUES (?, ?, ?, ?, ?, ?)",
+            (start.strftime("%Y-%m-%d"), slot, start.isoformat(timespec="seconds"),
+             end.isoformat(timespec="seconds"), minutes, 1 if body.get("completed") else 0))
+    return JSONResponse({"ok": True, "minutes": minutes})
+
+
 # -- GTD 빠른 수집함 --------------------------------------------------------
 
 

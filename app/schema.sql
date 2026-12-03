@@ -319,3 +319,18 @@ CREATE TABLE IF NOT EXISTS routine_rule (
 );
 
 CREATE INDEX IF NOT EXISTS idx_routine_rule ON routine_rule(template_id);
+
+-- 포모도로 집중 기록(2026-12-03). 집중이 끝나거나 중간에 멈출 때 화면이 한 줄 보낸다.
+-- (CWK)일상 점검표가 이 합계를 '실제 공부 시간' 으로 쓴다. 같은 집중을 두 번 보내도 한 줄만 남는다.
+CREATE TABLE IF NOT EXISTS pomo_log (
+    id INTEGER PRIMARY KEY,
+    date TEXT NOT NULL,                  -- 집중을 시작한 날(KST)
+    slot TEXT NOT NULL,                  -- 누른 슬롯 'HH:MM'
+    started_at TEXT NOT NULL,            -- 시작 시각(KST, 초까지)
+    ended_at TEXT NOT NULL,
+    minutes INTEGER NOT NULL,            -- 실제 집중한 분(중간에 멈추면 그만큼만)
+    completed INTEGER NOT NULL DEFAULT 0,-- 25분을 다 채웠으면 1
+    UNIQUE(date, slot, started_at)
+);
+
+CREATE INDEX IF NOT EXISTS idx_pomo_log_date ON pomo_log(date);
