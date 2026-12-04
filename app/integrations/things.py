@@ -13,10 +13,12 @@ _refresh_lock = threading.Lock()
 # Today 항목을 '이름<TAB>태그<TAB>id' 한 줄씩으로 직렬화해 반환(제목 안의 쉼표 문제 회피).
 # 태그는 Things에서 쉼표로 구분된 문자열로 오고, 태그가 없으면 빈칸이다.
 # id 는 오늘 탭 주간 띠의 할일 칩을 things:///show?id= 로 걸어 Things3 를 여는 데 쓴다.
+# 열린 할 일만 읽는다. Things3 는 완료한 할 일을 기록부로 옮기기 전까지 Today 에 그대로 두어,
+# 전에는 슬롯을 체크해 Things3 에서 완료돼도 6block 목록에서는 아무것도 안 바뀐 것처럼 보였다.
 _SCRIPT = (
     'set out to ""\n'
     'tell application "Things3"\n'
-    '    repeat with t in to dos of list "Today"\n'
+    '    repeat with t in (to dos of list "Today" whose status is open)\n'
     '        set tg to ""\n'
     '        try\n'
     '            set tg to tag names of t\n'
@@ -117,8 +119,9 @@ def today_tasks(target: date, include_overdue: bool = True) -> list[dict]:
 
 
 def status() -> dict:
-    """헬스체크용. AppleScript 권한/연결 상태와 Today 개수."""
-    rc, out = _run('tell application "Things3" to get count of to dos of list "Today"')
+    """헬스체크용. AppleScript 권한/연결 상태와 Today 의 열린 할 일 개수."""
+    rc, out = _run('tell application "Things3" to get count of '
+                   '(to dos of list "Today" whose status is open)')
     if rc is None:
         return {"ok": False, "reason": "osascript timeout/error", "today": None}
     if rc != 0:

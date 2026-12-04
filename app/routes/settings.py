@@ -53,7 +53,7 @@ from app.db import (
     template_has_times,
     set_setting,
 )
-from app.integrations import ai, gcal, gcal_write, things, things_sync
+from app.integrations import ai, block_export, gcal, gcal_write, things, things_sync
 
 router = APIRouter()
 
@@ -148,6 +148,7 @@ def api_health():
                     "calendar": gcal_write.calendar_id("achieve")},
         # pending 은 슬롯 완료를 아직 Things3 에 못 보낸 건수(다음 폴링 때 다시 보낸다).
         "things": {**things.status(), "pending": things_sync.pending_count()},
+        "blocks": block_export.status(),
         "ai": ai.status(),
         "backup": _backup_status(),
         "records": _record_status(),
@@ -294,6 +295,8 @@ def settings_view(request: Request):
             "gcal_events_on": gcal_write.write_enabled("events"),
             "achieve_calendar_id": gcal_write.calendar_id("achieve"),
             "gcal_achieve_on": gcal_write.write_enabled("achieve"),
+            "blocks_calendar_id": gcal_write.calendar_id("blocks"),
+            "gcal_blocks_on": gcal_write.write_enabled("blocks"),
             "sa_email": gcal_write.service_account_email(),
             "ai_status": ai.status(),
             "env_path": str(_env_file_path()),
@@ -463,6 +466,35 @@ async def settings_achieve_calendar(request: Request):
 async def settings_achieve_calendar_test():
     """저장된 성과 캘린더에 테스트 이벤트를 만들고 지워 연결을 확인한다."""
     return JSONResponse(await _off_loop(gcal_write.test_write, "achieve"))
+
+
+@router.post("/settings/blocks-calendar")
+async def settings_blocks_calendar(request: Request):
+    """코어 블록을 내보낼 '블록' 캘린더 ID를 저장한다(빈 값이면 내보내기 꺼짐).
+
+    캘린더를 바꾸면 다음 점검 때 옛 캘린더의 이벤트를 지우고 새 캘린더에 다시 만든다.
+    """
+    form = await request.form()
+    value = (form.get("value") or "").strip()
+    set_setting("gcal_blocks_calendar_id", value)
+    block_export.reset_window_timer()
+    return JSONResponse({"ok": True, "enabled": gcal_write.write_enabled("blocks")})
+
+
+@router.post("/settings/blocks-calendar/test")
+async def settings_blocks_calendar_test():
+    """저장된 블록 캘린더에 테스트 이벤트를 만들고 지워 연결을 확인한다."""
+    return JSONResponse(await _off_loop(gcal_write.test_write, "blocks"))
+
+
+@router.post("/settings/blocks-calendar/export")
+async def settings_blocks_calendar_export():
+    """오늘부터 두 주 치 코어 블록을 지금 바로 캘린더에 맞춘다(내용이 같은 것은 건너뛴다)."""
+    if not gcal_write.write_enabled("blocks"):
+        return JSONResponse({"ok": False, "error": "블록 캘린더 ID를 먼저 넣어 주세요"},
+                            status_code=400)
+    result = await _off_loop(block_export.sync_window)
+    return JSONResponse({"ok": not result["failed"], **result})
 
 
 @router.post("/settings/category/add")

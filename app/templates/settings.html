@@ -13,6 +13,7 @@
 <div class="set-status">
     <span class="set-chip {% if gcal_events_on %}on{% endif %}">구글 일정 쓰기 {% if gcal_events_on %}켜짐{% else %}꺼짐{% endif %}</span>
     <span class="set-chip {% if gcal_achieve_on %}on{% endif %}">성과 캘린더 {% if gcal_achieve_on %}켜짐{% else %}꺼짐{% endif %}</span>
+    <span class="set-chip {% if gcal_blocks_on %}on{% endif %}">블록 캘린더 {% if gcal_blocks_on %}켜짐{% else %}꺼짐{% endif %}</span>
     <span class="set-chip {% if ai_status.enabled %}on{% endif %}">AI {% if ai_status.enabled %}켜짐{% else %}꺼짐{% endif %}</span>
     <span class="set-chip">구분 {{ active_categories | length }}개</span>
     <span class="set-chip">템플릿 {{ cat_templates | length }}개</span>
@@ -336,6 +337,25 @@
             <p class="set-events-hint mono">이 캘린더도 같은 계정에 '변경 권한'으로 공유해야 합니다 · {{ sa_email }}</p>
             {% endif %}
             <p class="set-events-hint">오늘 탭에서 달성을 적을 때마다 그날 이벤트가 자동으로 갱신됩니다.</p>
+        </section>
+
+        <section class="card">
+            <h2 class="card-title">블록 캘린더 내보내기 <span class="card-sub">B1~B6 이름·계획·30분 칸 할 일을 시간 이벤트로 · 오늘부터 두 주</span></h2>
+            <div class="set-data-row">
+                <span class="set-label">캘린더 ID</span>
+                <input type="text" id="set-blocks-cal" value="{{ blocks_calendar_id }}" placeholder="...@group.calendar.google.com" autocomplete="off" spellcheck="false">
+            </div>
+            <div class="set-data-row">
+                <span class="set-label">상태</span>
+                <span class="set-events-status {% if gcal_blocks_on %}ok{% else %}bad{% endif %}" id="set-blocks-status">{% if gcal_blocks_on %}켜짐 · 연결됨{% else %}꺼짐 · ID 입력 필요{% endif %}</span>
+                <button type="button" class="ghost-btn" id="set-blocks-test">연결 테스트</button>
+                <button type="button" class="ghost-btn" id="set-blocks-export">지금 내보내기</button>
+            </div>
+            <p class="set-events-hint">다른 일정과 섞이지 않게 구글 캘린더에서 전용 캘린더(예: 6block 블록)를 새로 만들어 쓰세요. 이 캘린더를 위 '일정 읽기'에 넣으면 같은 일정이 두 번 보입니다.</p>
+            {% if sa_email %}
+            <p class="set-events-hint mono">이 캘린더도 같은 계정에 '변경 권한'으로 공유해야 합니다 · {{ sa_email }}</p>
+            {% endif %}
+            <p class="set-events-hint">블록을 고치면 몇 초 안에, 주간 탭에서 고친 것은 5분 안에 반영됩니다. 한쪽 방향이라 캘린더에서 고친 것은 6block으로 돌아오지 않고 다음 내보내기 때 덮입니다.</p>
         </section>
 
         <section class="card">

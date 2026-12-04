@@ -19,6 +19,7 @@ os.environ["SIXBLOCK_TEST_DIR"] = str(TEST_DIR)
 # 외부 연동 환경값을 비운 뒤에 config 를 읽게 한다(load_dotenv 는 기존 환경값을 덮지 않는다).
 for _key in ("GCAL_ICAL_URL", "GCAL_ICAL_URL_2", "GCAL_WRITE_CALENDAR_ID",
              "GCAL_WRITE_EVENTS_CALENDAR_ID", "GCAL_WRITE_ACHIEVE_CALENDAR_ID",
+             "GCAL_WRITE_BLOCKS_CALENDAR_ID",
              "GCAL_SA_KEYFILE", "AI_API_KEY", "AI_BASE_URL", "AI_MODEL"):
     os.environ[_key] = ""
 os.environ["SIXBLOCK_CLOUD_DIR"] = str(TEST_DIR / "cloud")

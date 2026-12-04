@@ -1603,6 +1603,11 @@
                     ));
                     link('고결감 캘린더 쓰기', d.gcal_write, '미설정');
                     link('일정 캘린더 쓰기', d.events, '미설정');
+                    if (d.blocks) {
+                        frag.appendChild(row('블록 캘린더', d.blocks.enabled ? !d.blocks.failed : null,
+                            !d.blocks.enabled ? '미설정'
+                                : d.blocks.events + '개 이벤트' + (d.blocks.failed ? ' · 실패 ' + d.blocks.failed + '건' : '')));
+                    }
                     link('성과 캘린더 쓰기', d.achieve, '미설정');
                     frag.appendChild(row('Things3', d.things?.ok === true,
                         d.things?.ok
@@ -2606,6 +2611,43 @@
                 btn.disabled = false;
                 if (d && d.ok) toast(d.warn || '연결 OK · 테스트 일정 생성/삭제 성공');
                 else toast((d && d.error) || '연결 실패');
+            });
+        });
+
+        // 블록 캘린더 내보내기: 캘린더 ID 자동 저장 + 연결 테스트 + 지금 내보내기
+        const blkCal = document.getElementById('set-blocks-cal');
+        const blkStatus = document.getElementById('set-blocks-status');
+        const setBlkStatus = (on) => {
+            if (!blkStatus) return;
+            blkStatus.textContent = on ? '켜짐 · 연결됨' : '꺼짐 · ID 입력 필요';
+            blkStatus.classList.toggle('ok', !!on);
+            blkStatus.classList.toggle('bad', !on);
+        };
+        blkCal?.addEventListener('change', () => {
+            postForm('/settings/blocks-calendar', { value: blkCal.value.trim() }).then((d) => {
+                if (!d) return;
+                setBlkStatus(d.enabled);
+                toast('블록 캘린더 ID 저장');
+            });
+        });
+        document.getElementById('set-blocks-test')?.addEventListener('click', (e) => {
+            const btn = e.currentTarget; btn.disabled = true;
+            postForm('/settings/blocks-calendar/test', {}).then((d) => {
+                btn.disabled = false;
+                if (d && d.ok) toast(d.warn || '연결 OK · 테스트 이벤트 생성/삭제 성공');
+                else toast((d && d.error) || '연결 실패');
+            });
+        });
+        document.getElementById('set-blocks-export')?.addEventListener('click', (e) => {
+            const btn = e.currentTarget; btn.disabled = true;
+            btn.textContent = '내보내는 중…';
+            postForm('/settings/blocks-calendar/export', {}).then((d) => {
+                btn.disabled = false;
+                btn.textContent = '지금 내보내기';
+                if (!d || d.error) { toast((d && d.error) || '연결이 필요합니다'); return; }
+                const parts = [d.put ? '보냄 ' + d.put : '', d.deleted ? '지움 ' + d.deleted : '',
+                    d.failed ? '실패 ' + d.failed : ''].filter(Boolean);
+                toast(parts.length ? '블록 캘린더 · ' + parts.join(' · ') : '블록 캘린더 · 바뀐 것 없음');
             });
         });
 

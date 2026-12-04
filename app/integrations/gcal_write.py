@@ -9,6 +9,7 @@ from zoneinfo import ZoneInfo
 from app.config import (
     GCAL_SA_KEYFILE,
     GCAL_WRITE_ACHIEVE_CALENDAR_ID,
+    GCAL_WRITE_BLOCKS_CALENDAR_ID,
     GCAL_WRITE_CALENDAR_ID,
     GCAL_WRITE_EVENTS_CALENDAR_ID,
 )
@@ -209,12 +210,14 @@ def service_account_email() -> str:
         return ""
 
 
-# 쓰기용 캘린더 두 곳. 오늘 탭에서 만든 '일정'과, 오늘 '달성' 3줄을 올리는 '성과'다.
+# 쓰기용 캘린더 세 곳. 오늘 탭에서 만든 '일정', 오늘 '달성' 3줄을 올리는 '성과',
+# 코어 블록 계획을 시간 이벤트로 내보내는 '블록'이다.
 # 값은 설정 탭(app_settings)에 넣은 것이 우선이고 없으면 .env 를 쓴다.
 # 셋째 캘린더가 생기면 여기 한 줄만 늘리면 된다.
 WRITE_CALENDARS = {
     "events": ("gcal_events_calendar_id", GCAL_WRITE_EVENTS_CALENDAR_ID, "6block 연결테스트"),
     "achieve": ("gcal_achieve_calendar_id", GCAL_WRITE_ACHIEVE_CALENDAR_ID, "6block 성과 연결테스트"),
+    "blocks": ("gcal_blocks_calendar_id", GCAL_WRITE_BLOCKS_CALENDAR_ID, "6block 블록 연결테스트"),
 }
 
 

@@ -67,6 +67,20 @@ CREATE TABLE IF NOT EXISTS things_link (
     updated_at TEXT NOT NULL
 );
 
+-- 코어 블록을 '블록' 캘린더로 내보낸 기록. 날짜·블록 라벨마다 한 줄.
+-- blocks 행은 세션시간을 바꾸면 지워졌다 다시 생기므로 행 id 대신 (날짜, 라벨)로 잇는다.
+-- hash 는 마지막으로 보낸 이벤트 내용의 지문이다. 지금 내용의 지문과 다를 때만 다시 보낸다.
+CREATE TABLE IF NOT EXISTS block_export (
+    date TEXT NOT NULL,
+    block_label TEXT NOT NULL,
+    calendar_id TEXT NOT NULL,
+    event_id TEXT NOT NULL,
+    hash TEXT NOT NULL DEFAULT '',
+    error TEXT NOT NULL DEFAULT '',
+    updated_at TEXT NOT NULL,
+    PRIMARY KEY (date, block_label)
+);
+
 CREATE TABLE IF NOT EXISTS daily_meta (
     date TEXT PRIMARY KEY,
     today_goal TEXT,

@@ -30,7 +30,7 @@ from app.common import (
 )
 from app.config import hhmm_to_min
 from app.db import get_conn, get_settings, get_weekday_concepts
-from app.integrations import gcal, gcal_write, things, things_sync
+from app.integrations import block_export, gcal, gcal_write, things, things_sync
 
 router = APIRouter()
 
@@ -525,6 +525,7 @@ async def save_day(date_str: str, request: Request):
                     )
         except Exception:
             pass
+    block_export.sync_soon(date_str)
     return RedirectResponse(url=f"/day/{date_str}", status_code=303)
 
 
@@ -810,6 +811,12 @@ async def save_field(request: Request):
             )
         else:
             return JSONResponse({"ok": False, "error": "bad-entity"}, status_code=400)
+    # 블록 캘린더 내보내기. 블록·칸을 고쳤으면 그날을, 주간 블록 이름을 고쳤으면 두 주를 다시 맞춘다.
+    if entity in ("block", "slot"):
+        block_export.sync_soon(row["date"])
+    elif entity == "theme":
+        block_export.reset_window_timer()
+        block_export.tick()
     # 달성 자동저장이면 성과 캘린더에도 즉시 반영한다(저장 버튼 없이도 최신 유지). DB 잠금 밖에서 I/O.
     if achieve_date and gcal_write.write_enabled("achieve"):
         try:
@@ -962,6 +969,7 @@ async def inbox_assign(request: Request):
             (plan_text, now, block_id),
         )
         conn.execute("UPDATE inbox SET done = 1 WHERE id = ?", (item_id,))
+    block_export.sync_soon(blk["date"])
     return JSONResponse({"ok": True, "block_id": block_id, "plan_text": plan_text})
 
 
@@ -1117,6 +1125,8 @@ async def block_rollover(request: Request):
             undo["slots"].append([target["id"], target["do_text"], target["is_routine"]])
         if mode == "apply" and (plan or assignments):
             result["undo_token"] = _rollover_token(undo)
+    if mode == "apply":
+        block_export.sync_soon(nxt)
     return JSONResponse(result)
 
 
@@ -1150,6 +1160,7 @@ async def undo_rollover(request: Request):
             if not saved.rowcount:
                 conn.rollback()
                 return JSONResponse({"ok": False, "error": "rollover-changed"}, status_code=409)
+    block_export.sync_soon(undo["date"])
     return JSONResponse({"ok": True, "date": undo["date"]})
 
 
@@ -1225,6 +1236,7 @@ async def slot_done(slot_id: RowId, request: Request):
             conn, row["date"], things_id, was_all)
     if queued:
         things_sync.flush_later()
+    block_export.sync_soon(row["date"])
     return JSONResponse({"ok": True, "done": val})
 
 
@@ -1275,6 +1287,7 @@ async def slot_things(slot_id: RowId, request: Request):
                 "WHERE id = ?", (things_id, do_text, now, slot_id),
             )
             things_sync.link(conn, things_id, seen)
+    block_export.sync_soon(row["date"])
     return JSONResponse({"ok": True, "things_id": things_id, "do_text": do_text})
 
 
@@ -1288,6 +1301,8 @@ def api_day(date_str: str):
     # 오늘 화면이면 밀린 완료를 Things3 로 보내고, Things3 에서 완료한 것을 슬롯에 받아 온다.
     if is_today and things.enabled():
         things_sync.sync_today(date_str)
+    if is_today:
+        block_export.tick()     # 5분에 한 번, 두 주 치 블록을 캘린더와 뒤에서 맞춘다
     with get_conn() as conn:
         ensure_day_skeleton(conn, date_str)
         blocks = conn.execute(
