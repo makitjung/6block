@@ -25,7 +25,7 @@ SCHEMA_PATH = Path(__file__).parent / "schema.sql"
 # PRAGMA table_info 8회와 조건 검사 20여 개를 다시 돌리지 않기 위함이다.
 # .sql 덤프에는 user_version 이 담기지 않으므로, 옛 백업을 복원하면 0에서 시작해
 # 마이그레이션이 처음부터 한 번 더 돈다(그래서 복원 호환성은 그대로다).
-SCHEMA_VERSION = 9
+SCHEMA_VERSION = 10
 
 
 def uid_from_created(created: str | None) -> str:
@@ -201,6 +201,10 @@ def _migrate(conn: sqlite3.Connection):
         conn.execute("ALTER TABLE blocks ADD COLUMN wk_todo TEXT")
     if "wk_todo" not in slot_cols:
         conn.execute("ALTER TABLE slots ADD COLUMN wk_todo TEXT")
+    # 슬롯에 꽂아 둔 Things3 할 일 id(완료 표시를 서로 맞춘다). 장부 표(things_link)는
+    # 새 표라 schema.sql 이 만들고, 이미 있는 slots 에 칸을 더하는 것만 여기서 한다.
+    if "things_id" not in slot_cols:
+        conn.execute("ALTER TABLE slots ADD COLUMN things_id TEXT")
     # 오늘 '목표' 3줄이 각각 이어진 그 주 할 일(줄바꿈 3칸, 비면 연결 없음).
     if "goal_links" not in meta_cols:
         conn.execute("ALTER TABLE daily_meta ADD COLUMN goal_links TEXT")

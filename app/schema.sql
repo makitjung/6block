@@ -43,6 +43,8 @@ CREATE TABLE IF NOT EXISTS slots (
     -- 1이면 고정 할일(routine_rule)이 채운 칸. 사람이 계획한 것이 아니므로 통계에서 빼고,
     -- 다시 적용할 때 덮어써도 된다. 사람이 그 칸을 고치면 0으로 풀린다.
     is_routine INTEGER NOT NULL DEFAULT 0,
+    -- 이 칸에 꽂아 둔 Things3 할 일의 id. 칸을 완료하면 그 할 일도 완료로 맞춘다.
+    things_id TEXT,
     updated_at TEXT NOT NULL,
     UNIQUE(date, slot_index)
 );
@@ -51,6 +53,19 @@ CREATE INDEX IF NOT EXISTS idx_slots_date ON slots(date);
 -- 한 블록에 딸린 슬롯을 찾는 길(내일로 넘기기·수집함 배정·분석의 블록별 실행 판정).
 -- 없으면 그때마다 slots 전체를 훑는다(3천행에서 21배, 1만2천행에서 34배 느렸다).
 CREATE INDEX IF NOT EXISTS idx_slots_block ON slots(block_id);
+
+-- Things3 할 일과 슬롯의 완료 표시를 맞추는 장부. 할 일 하나에 한 줄.
+-- seen_done 은 마지막으로 확인한 Things3 쪽 상태다. 이 값과 달라졌을 때만 슬롯에 반영해,
+-- 사람이 슬롯 체크를 다시 풀어도 다음 폴링이 도로 체크하지 않는다.
+-- want_done 은 Things3 에 아직 못 보낸 상태(1 완료 · 0 다시 열림)이고, 보낼 것이 없으면 NULL 이다.
+CREATE TABLE IF NOT EXISTS things_link (
+    things_id TEXT PRIMARY KEY,
+    seen_done INTEGER NOT NULL DEFAULT 0,
+    want_done INTEGER,
+    retry_at INTEGER NOT NULL DEFAULT 0,
+    error TEXT NOT NULL DEFAULT '',
+    updated_at TEXT NOT NULL
+);
 
 CREATE TABLE IF NOT EXISTS daily_meta (
     date TEXT PRIMARY KEY,

@@ -1,4 +1,4 @@
-# Things3 'Today' 목록을 AppleScript로 읽고 쓰는(할일 추가) 연동 모듈 (macOS 전용)
+# Things3 Today 목록을 AppleScript로 읽고, 할일을 추가하고, 완료 상태를 읽고 바꾸는 연동 모듈 (macOS 전용)
 import subprocess
 import sys
 import threading
@@ -165,3 +165,87 @@ def add_todo(title: str) -> bool:
     # Inbox 로 들어가므로 Today 목록은 달라지지 않는다. 예전에는 여기서 캐시를 비웠는데,
     # 이제는 다음 요청이 공연히 AppleScript(0.5초)를 기다리기만 해서 그대로 둔다.
     return r.returncode == 0
+
+
+# ---- 완료 맞추기(슬롯 ↔ Things3) ------------------------------------------
+# 할 일을 id 로 직접 찾는다. Today 목록만 보면, Things3 가 완료한 것을 곧바로 기록부로
+# 옮기도록 설정된 경우 목록에서 사라져 '완료됐다'와 '지워졌다'를 구별하지 못한다.
+# 변수 이름을 st 로 쓰면 안 된다. AppleScript 에서 st 는 '1st' 의 서수 접미사라 문법 오류가 난다.
+_STATUS_SCRIPT = (
+    "on run argv\n"
+    '    set out to ""\n'
+    '    tell application "Things3"\n'
+    "        repeat with i in argv\n"
+    '            set stat to "missing"\n'
+    "            try\n"
+    "                set stat to (status of to do id (contents of i)) as text\n"
+    "            end try\n"
+    "            set out to out & (contents of i) & tab & stat & linefeed\n"
+    "        end repeat\n"
+    "    end tell\n"
+    "    return out\n"
+    "end run"
+)
+
+# 없는 id 는 -1728('가져올 수 없음')로 떨어진다. 그것만 'missing' 으로 돌려주고,
+# 권한 미승인 같은 나머지 오류는 그대로 실패시켜 나중에 다시 시도하게 한다.
+_SET_SCRIPT = (
+    "on run argv\n"
+    "    set theId to item 1 of argv\n"
+    "    try\n"
+    '        tell application "Things3"\n'
+    '            if (item 2 of argv) is "1" then\n'
+    "                set status of to do id theId to completed\n"
+    "            else\n"
+    "                set status of to do id theId to open\n"
+    "            end if\n"
+    "        end tell\n"
+    "    on error errMsg number errNum\n"
+    '        if errNum is -1728 then return "missing"\n'
+    "        error errMsg number errNum\n"
+    "    end try\n"
+    '    return "ok"\n'
+    "end run"
+)
+
+
+def statuses(ids) -> dict | None:
+    """할 일 id 마다 상태를 돌려준다. 값은 open · completed · canceled · missing.
+
+    Things3 를 부르지 못했으면(권한 미승인·시간 초과) None. 빈 목록이면 부르지 않는다.
+    """
+    ids = [i for i in dict.fromkeys(ids) if i]
+    if not ids:
+        return {}
+    try:
+        r = subprocess.run(
+            ["osascript", "-e", _STATUS_SCRIPT, *ids],
+            capture_output=True, text=True, timeout=8,
+        )
+    except Exception:
+        return None
+    if r.returncode != 0:
+        return None
+    out = {}
+    for ln in r.stdout.splitlines():
+        tid, _, stat = ln.partition("\t")
+        if tid.strip():
+            out[tid.strip()] = stat.strip() or "missing"
+    return out
+
+
+def set_completed(things_id: str, done: bool) -> str | None:
+    """할 일을 완료(또는 다시 열림)로 바꾼다. 'ok' · 'missing'(지워진 할 일) · None(실패)."""
+    if not things_id or not enabled():
+        return None
+    try:
+        r = subprocess.run(
+            ["osascript", "-e", _SET_SCRIPT, things_id, "1" if done else "0"],
+            capture_output=True, text=True, timeout=8,
+        )
+    except Exception:
+        return None
+    if r.returncode != 0:
+        return None
+    _cache["at"] = 0.0      # Today 목록이 달라졌을 수 있으니 다음 조회 때 새로 읽게 한다
+    return "missing" if r.stdout.strip() == "missing" else "ok"

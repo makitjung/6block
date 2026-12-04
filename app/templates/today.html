@@ -16,7 +16,7 @@
 {% endif %}
 {% endmacro %}
 <script>window.__wkTodos = {{ wk_todos | tojson }};</script>
-<form method="post" action="/save/day/{{ date_str }}" class="day-form" accept-charset="UTF-8" data-today="{{ '1' if is_today else '0' }}" data-date="{{ date_str }}">
+<form method="post" action="/save/day/{{ date_str }}" class="day-form" accept-charset="UTF-8" data-today="{{ '1' if is_today else '0' }}" data-date="{{ date_str }}" data-things-pin="{{ '1' if things_pin_on else '0' }}">
     <input type="hidden" name="schedule_version" value="{{ schedule_version }}">
     <section class="hero day-hero">
         <div class="hero-nav">
@@ -179,11 +179,13 @@
                     </div>
                     <div class="hover-wrap">
                         <button type="button" class="hover-btn" data-pop="task" aria-label="Things3 할 일 보기">
-                            할 일 <span class="hb-count task-count">{{ task_list | length }}</span>
+                            할 일 <span class="hb-count task-count">{{ (task_counts | default({})).get(b.block_label, 0) }}</span>
                         </button>
-                        {# 내용은 맨 위 'Things3 할 일' 목록과 늘 같다. 코어 블록마다 한 벌씩
-                           더 실어 보내면 같은 목록이 한 화면에 일곱 벌 들어가므로, 비워 보내고
-                           app.js 가 위 목록에서 만들어 채운다(폴링 갱신도 같은 함수를 쓴다). #}
+                        {# 내용은 맨 위 'Things3 할 일' 목록에서 이 블록 몫만 고른 것이다(B2 같은
+                           태그가 붙은 할 일은 그 블록에만, 없는 것은 모든 블록에). 코어 블록마다
+                           한 벌씩 더 실어 보내면 같은 목록이 한 화면에 일곱 벌 들어가므로, 비워
+                           보내고 app.js 가 위 목록에서 만들어 채운다(폴링 갱신도 같은 함수를 쓴다).
+                           할 일을 누르면 이 블록의 시각이 나오고, 시각을 누르면 그 칸에 꽂힌다. #}
                         <div class="hover-pop task-pop"></div>
                     </div>
                     <button type="button" class="block-rollover" data-block-id="{{ b.id }}" title="이 블록에 적은 것(슬롯 DO·PLAN)을 내일 같은 블록에 덮어쓰고 그 자리로 이동">내일로 →</button>
@@ -214,6 +216,8 @@
                     <div class="slot-do-wrap">
                         {{ wk_link('wts_' ~ s.id, s.wk_todo, false, b.block_label) }}
                         <input type="text" name="do_{{ s.id }}" value="{{ s.do_text or '' }}" placeholder="이 시간에 할 일" aria-label="{{ s.start_time }} 할 일" class="slot-do">
+                        {# Things3 할 일을 꽂은 칸의 표시. 누르면 Things3 가 그 할 일을 연다. #}
+                        <a class="slot-things" data-things-id="{{ s.things_id or '' }}" href="things:///show?id={{ s.things_id or '' }}" title="Things3 할 일과 연결됨 · 이 칸을 완료하면 Things3에서도 완료됩니다" aria-label="{{ s.start_time }} Things3에서 열기"{% if not s.things_id %} hidden{% endif %}>Things</a>
                     </div>
                     <div class="slot-actions">
                     {% if st.show_did != '0' %}
@@ -382,7 +386,7 @@
                 <div class="agenda-hidden" hidden>
                     <div class="agenda" id="agenda-tasks">
                         {% for t in task_list %}
-                        <div class="agenda-row task">
+                        <div class="agenda-row task" data-id="{{ t.id }}" data-blocks="{{ t.blocks | join(',') }}">
                             {% if t.time %}<span class="t">{{ t.time }}</span>{% endif %}
                             <span class="x">{{ t.title }}</span>
                             {% for tg in (t.tags or []) %}<span class="task-tag">{{ tg }}</span>{% endfor %}

@@ -2,6 +2,7 @@
 import hashlib
 import hmac
 import json
+import re
 import secrets
 from base64 import urlsafe_b64decode, urlsafe_b64encode
 from datetime import datetime, timedelta
@@ -29,7 +30,7 @@ from app.common import (
 )
 from app.config import hhmm_to_min
 from app.db import get_conn, get_settings, get_weekday_concepts
-from app.integrations import gcal, gcal_write, things
+from app.integrations import gcal, gcal_write, things, things_sync
 
 router = APIRouter()
 
@@ -78,6 +79,22 @@ def _distribute(blocks, timed_items):
     return by_block, leftover
 
 
+def _task_blocks(tags, core_labels: dict) -> list[str]:
+    """할 일 태그 중 코어 블록 이름과 같은 것(대소문자 무시)을 블록 순서대로 돌려준다."""
+    wanted = {str(t).strip().lower() for t in tags}
+    return [label for key, label in core_labels.items() if key in wanted]
+
+
+def _task_counts(blocks, task_list) -> dict[str, int]:
+    """코어 블록마다 '할 일' 버튼에 적을 개수."""
+    return {
+        b["block_label"]: sum(
+            1 for t in task_list if not t["blocks"] or b["block_label"] in t["blocks"]
+        )
+        for b in blocks if b["is_core"]
+    }
+
+
 def _day_agenda(blocks, d, is_today):
     """그날의 캘린더 일정·Things Today를 모으고 시간 항목을 블록에 배치한다.
 
@@ -87,8 +104,12 @@ def _day_agenda(blocks, d, is_today):
     # 설정에서 숨기기로 한 제목은 여기서 한 번에 걷어 낸다. 주간 띠 칩·블록 팝오버·개수가
     # 모두 이 목록에서 나오므로, 한 군데서 빼면 화면 어디에도 나오지 않는다.
     hidden = _hidden_task_titles()
+    # Things3 태그가 코어 블록 이름(B1~B6)과 같으면 그 블록의 '할 일'에만 보인다.
+    # 그런 태그가 없는 할 일은 지금까지처럼 모든 블록에 보인다(blocks 가 빈 목록).
+    core_labels = {b["block_label"].lower(): b["block_label"] for b in blocks if b["is_core"]}
     task_list = [
-        t for t in things.today_tasks(d, include_overdue=is_today)
+        {**t, "blocks": _task_blocks(t.get("tags") or [], core_labels)}
+        for t in things.today_tasks(d, include_overdue=is_today)
         if t["title"].strip() not in hidden
     ]
     timed: list = []
@@ -330,10 +351,13 @@ def _day_view(request: Request, date_str: str):
             "block_events": block_events,
             "cal_events": cal_events,
             "task_list": task_list,
+            "task_counts": _task_counts(blocks, task_list),
             "inbox": inbox,
             "due_reflections": [dict(r) for r in due_reflections],
             "cal_enabled": gcal.enabled(),
             "things_write_on": things.enabled(),
+            # 할 일을 슬롯에 꽂을 수 있는지. 화면은 이 값이 켜졌을 때만 꽂기 버튼을 그린다.
+            "things_pin_on": is_today and things.enabled(),
             "gcal_events_on": gcal_write.write_enabled("events"),
             "day_stats": day_stats,
             "catchup": catchup,
@@ -396,11 +420,13 @@ async def save_day(date_str: str, request: Request):
                 )
             elif prefix == "do":
                 # 폼은 손대지 않은 칸까지 함께 보내므로, 값이 달라진 칸만 고정 할일 표시를 푼다.
+                # 글을 비운 칸은 Things3 할 일 연결도 함께 끊는다(빈 칸에 연결만 남지 않게).
                 conn.execute(
                     "UPDATE slots SET do_text = ?, updated_at = ?, is_routine = "
                     "CASE WHEN TRIM(COALESCE(do_text, '')) = TRIM(?) "
-                    "     THEN is_routine ELSE 0 END WHERE id = ?",
-                    (val, now, val, sid),
+                    "     THEN is_routine ELSE 0 END, things_id = "
+                    "CASE WHEN TRIM(?) = '' THEN NULL ELSE things_id END WHERE id = ?",
+                    (val, now, val, val, sid),
                 )
             elif prefix == "did":
                 conn.execute(
@@ -680,11 +706,13 @@ async def save_field(request: Request):
                     (cid, now, cid, rid),
                 )
             elif field == "do_text":
+                # 글을 비운 칸은 Things3 할 일 연결도 함께 끊는다(빈 칸에 연결만 남지 않게).
                 conn.execute(
                     "UPDATE slots SET do_text = ?, updated_at = ?, is_routine = "
                     "CASE WHEN TRIM(COALESCE(do_text, '')) = TRIM(?) "
-                    "     THEN is_routine ELSE 0 END WHERE id = ?",
-                    (value, now, value, rid),
+                    "     THEN is_routine ELSE 0 END, things_id = "
+                    "CASE WHEN TRIM(?) = '' THEN NULL ELSE things_id END WHERE id = ?",
+                    (value, now, value, value, rid),
                 )
             else:  # did_text | wk_todo
                 conn.execute(
@@ -1176,7 +1204,7 @@ async def slot_done(slot_id: RowId, request: Request):
     with get_conn() as conn:
         conn.execute("BEGIN IMMEDIATE")
         row = conn.execute(
-            "SELECT s.date, s.start_time, s.end_time, s.done, b.block_label "
+            "SELECT s.date, s.start_time, s.end_time, s.done, s.things_id, b.block_label "
             "FROM slots s JOIN blocks b ON b.id = s.block_id WHERE s.id = ?", (slot_id,),
         ).fetchone()
         error = _identity_error(row, form)
@@ -1185,11 +1213,69 @@ async def slot_done(slot_id: RowId, request: Request):
         error = _edit_conflict(form, row["done"], val, done=val)
         if error is not None:
             return error
+        # Things3 할 일을 꽂은 칸이면, 그 할 일을 꽂은 칸이 '모두 완료'인지가 이번 체크로
+        # 뒤집혔는지 본다. 뒤집혔으면 장부에 적고 응답 뒤에 Things3 로 보낸다.
+        things_id = row["things_id"] if things.enabled() else None
+        was_all = bool(things_id) and things_sync.all_done(conn, row["date"], things_id)
         conn.execute(
             "UPDATE slots SET done = ?, updated_at = ? WHERE id = ?",
             (val, now, slot_id),
         )
+        queued = bool(things_id) and things_sync.slot_toggled(
+            conn, row["date"], things_id, was_all)
+    if queued:
+        things_sync.flush_later()
     return JSONResponse({"ok": True, "done": val})
+
+
+_THINGS_ID = re.compile(r"[A-Za-z0-9_-]{1,64}")
+
+
+@router.post("/slot/things/{slot_id}")
+async def slot_things(slot_id: RowId, request: Request):
+    """슬롯에 Things3 할 일을 꽂거나(things_id) 뗀다(빈 값).
+
+    빈 칸이나 고정 할일이 채운 칸에는 할 일 제목을 적어 넣고, 사람이 이미 적어 둔 칸은
+    글을 그대로 두고 연결만 건다.
+    """
+    form = await request.form()
+    things_id = (form.get("things_id") or "").strip()
+    title = " ".join((form.get("title") or "").split())[:300]
+    if things_id and not _THINGS_ID.fullmatch(things_id):
+        return JSONResponse({"ok": False, "error": "bad-things-id"}, status_code=400)
+    if things_id and not things.enabled():
+        return JSONResponse({"ok": False, "error": "Things3가 연결되어 있지 않습니다"},
+                            status_code=400)
+    # 꽂는 순간의 Things3 쪽 상태를 장부에 적어 둔다. 이미 완료된 할 일을 꽂았을 때
+    # 다음 폴링이 '방금 완료됐다'고 보고 슬롯을 체크하지 않게 하기 위함이다.
+    seen = None
+    if things_id:
+        found = await _off_loop(things.statuses, [things_id])
+        if found and found.get(things_id) not in (None, "missing"):
+            seen = found[things_id] == "completed"
+    now = datetime.now(KST).isoformat(timespec="seconds")
+    with get_conn() as conn:
+        conn.execute("BEGIN IMMEDIATE")
+        row = conn.execute(
+            "SELECT s.date, s.start_time, s.end_time, s.do_text, s.is_routine, b.block_label "
+            "FROM slots s JOIN blocks b ON b.id = s.block_id WHERE s.id = ?", (slot_id,),
+        ).fetchone()
+        error = _identity_error(row, form)
+        if error is not None:
+            return error
+        do_text = row["do_text"] or ""
+        if not things_id:
+            conn.execute("UPDATE slots SET things_id = NULL, updated_at = ? WHERE id = ?",
+                         (now, slot_id))
+        else:
+            if title and (not do_text.strip() or row["is_routine"]):
+                do_text = title
+            conn.execute(
+                "UPDATE slots SET things_id = ?, do_text = ?, is_routine = 0, updated_at = ? "
+                "WHERE id = ?", (things_id, do_text, now, slot_id),
+            )
+            things_sync.link(conn, things_id, seen)
+    return JSONResponse({"ok": True, "things_id": things_id, "do_text": do_text})
 
 
 @router.get("/api/day/{date_str}")
@@ -1199,12 +1285,23 @@ def api_day(date_str: str):
     if d is None:
         return JSONResponse({"ok": False, "error": "bad-date"}, status_code=400)
     is_today = date_str == today_str()
+    # 오늘 화면이면 밀린 완료를 Things3 로 보내고, Things3 에서 완료한 것을 슬롯에 받아 온다.
+    if is_today and things.enabled():
+        things_sync.sync_today(date_str)
     with get_conn() as conn:
         ensure_day_skeleton(conn, date_str)
         blocks = conn.execute(
             "SELECT * FROM blocks WHERE date = ? ORDER BY block_order",
             (date_str,),
         ).fetchall()
+        # Things3 할 일을 꽂은 슬롯의 지금 완료 상태. 화면이 이 값으로 체크박스를 맞춘다.
+        pinned = [
+            {"id": r["id"], "done": r["done"]}
+            for r in conn.execute(
+                "SELECT id, done FROM slots WHERE date = ? AND things_id IS NOT NULL",
+                (date_str,),
+            )
+        ]
     cal_events, task_list, block_events = _day_agenda(blocks, d, is_today)
     order_by_id = {b["id"]: b["block_order"] for b in blocks}
     blocks_json: dict[str, list] = {}
@@ -1228,9 +1325,12 @@ def api_day(date_str: str):
                     "tags": t.get("tags", []),
                     # 주간 띠 할일 칩을 things:///show?id= 로 다시 걸기 위해 함께 보낸다.
                     "id": t.get("id", ""),
+                    # 태그로 지정한 블록(B2 등). 비었으면 모든 블록에 보인다.
+                    "blocks": t["blocks"],
                 }
                 for t in task_list
             ],
+            "pinned": pinned,
             "blocks": blocks_json,
         }
     )

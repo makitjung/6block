@@ -1268,6 +1268,8 @@
             taskBox.textContent = '';
             tasks.forEach((t) => {
                 const row = el('div', 'agenda-row task');
+                row.dataset.id = t.id || '';
+                row.dataset.blocks = (t.blocks || []).join(',');
                 if (t.time) row.appendChild(el('span', 't', t.time));
                 row.appendChild(el('span', 'x', t.title));
                 (t.tags || []).forEach((tg) => row.appendChild(el('span', 'task-tag', tg)));
@@ -1297,28 +1299,122 @@
             const cnt = box.closest('.hover-wrap')?.querySelector('.hb-count');
             if (cnt) cnt.textContent = items.length;
         });
-        // 각 블록 '할 일' 호버 팝오버: Things3 Today 전체(모든 블록 동일)
+        // 각 블록 '할 일' 호버 팝오버: Things3 Today 중 그 블록 몫
         renderTaskPops((data.tasks || []).map((t) => ({
             title: t.title,
             dl: t.overdue ? '지남' : (t.deadline ? '~' + t.deadline : ''),
+            id: t.id || '',
+            blocks: t.blocks || [],
         })));
     }
 
-    // 블록마다 있는 '할 일' 팝오버는 맨 위 Things3 목록과 늘 같은 내용이다. 서버가 블록
-    // 수만큼 같은 목록을 더 그려 보내지 않도록, 여기서 한 번에 채운다.
-    // rows = [{title, dl}] · dl 은 '지남' 또는 '~마감'(없으면 빈 문자열).
+    // 블록마다 있는 '할 일' 팝오버는 맨 위 Things3 목록에서 그 블록 몫만 고른 것이다.
+    // Things3 에서 B2 같은 태그를 단 할 일은 그 블록에만, 태그가 없는 것은 모든 블록에 보인다.
+    // 서버가 블록 수만큼 목록을 더 그려 보내지 않도록, 여기서 한 번에 채운다.
+    // rows = [{title, dl, id, blocks}] · dl 은 '지남' 또는 '~마감'(없으면 빈 문자열).
+    let taskRows = [];
+    let openTask = null;    // 시각 줄을 펴 둔 할 일 {label, id}. 폴링이 다시 그려도 펴진 채로 둔다.
     function renderTaskPops(rows) {
+        taskRows = rows;
+        // 서버가 꽂기를 지원할 때만 꽂기 버튼을 그린다(서버를 다시 띄우기 전에는 꺼져 있다).
+        const canPin = document.querySelector('.day-form')?.dataset.thingsPin === '1';
         document.querySelectorAll('.task-pop').forEach((box) => {
+            const block = box.closest('[data-block-label]');
+            const label = block?.dataset.blockLabel || '';
+            const mine = rows.filter((t) => !t.blocks?.length || t.blocks.includes(label));
             box.textContent = '';
-            rows.forEach((t) => {
+            mine.forEach((t) => {
                 const row = el('div', 'pop-row task');
                 row.appendChild(el('span', 'x', t.title));
                 if (t.dl) row.appendChild(el('span', 'dl', t.dl));
                 box.appendChild(row);
+                if (!canPin || !t.id || !block) return;
+                // 할 일을 누르면 이 블록의 시각이 펴지고, 시각을 누르면 그 칸에 꽂힌다.
+                const isOpen = !!openTask && openTask.label === label && openTask.id === t.id;
+                row.classList.add('can-pin');
+                row.classList.toggle('is-open', isOpen);
+                row.tabIndex = 0;
+                row.setAttribute('role', 'button');
+                row.setAttribute('aria-expanded', String(isOpen));
+                row.title = '눌러서 시간 칸에 꽂기';
+                const toggle = () => {
+                    openTask = isOpen ? null : { label: label, id: t.id };
+                    renderTaskPops(taskRows);
+                };
+                row.addEventListener('click', toggle);
+                row.addEventListener('keydown', (e) => {
+                    if (e.key === 'Enter' || e.key === ' ') { e.preventDefault(); toggle(); }
+                });
+                if (isOpen) box.appendChild(slotPicker(block, t));
             });
-            if (!rows.length) box.appendChild(el('div', 'pop-empty', 'Things3 Today 비어 있음'));
+            if (!mine.length) box.appendChild(el('div', 'pop-empty', 'Things3 Today 비어 있음'));
+            const cnt = box.closest('.hover-wrap')?.querySelector('.task-count');
+            if (cnt) cnt.textContent = mine.length;
         });
-        document.querySelectorAll('.task-count').forEach((c) => { c.textContent = rows.length; });
+    }
+    // 한 블록의 30분 칸을 시각 버튼으로 늘어놓는다. 이미 이 할 일이 꽂힌 칸은 켜진 모양이고,
+    // 다시 누르면 뗀다.
+    function slotPicker(block, task) {
+        const strip = el('div', 'pop-slots');
+        block.querySelectorAll('.slot').forEach((slot) => {
+            const chip = slot.querySelector('.slot-things');
+            if (!chip) return;
+            const on = chip.dataset.thingsId === task.id;
+            const btn = el('button', 'pop-slot' + (on ? ' is-on' : ''), slot.dataset.start);
+            btn.type = 'button';
+            btn.setAttribute('aria-pressed', String(on));
+            btn.title = on ? '이 칸에서 떼기' : '이 칸에 꽂기';
+            btn.addEventListener('click', () => pinThings(slot, on ? null : task));
+            strip.appendChild(btn);
+        });
+        return strip;
+    }
+    function paintSlotThings(slot, thingsId) {
+        const chip = slot?.querySelector('.slot-things');
+        if (!chip) return;
+        chip.dataset.thingsId = thingsId || '';
+        chip.href = 'things:///show?id=' + encodeURIComponent(thingsId || '');
+        chip.hidden = !thingsId;
+    }
+    // task 가 null 이면 뗀다.
+    function pinThings(slot, task) {
+        const cb = slot.querySelector('.slot-check');
+        const doInput = slot.querySelector('.slot-do');
+        if (!cb || !doInput) return;
+        const id = cb.dataset.slot;
+        // 적다 만 글이 있으면 먼저 저장한다. 순서가 바뀌면 서버가 그 칸을 빈 칸으로 보고
+        // 할 일 제목을 적어 넣어, 뒤따라 온 내 글이 '다른 곳에서 고친 칸'으로 막힌다.
+        Promise.resolve(flushEdits())
+            .then(() => postForm('/slot/things/' + id, {
+                things_id: task ? task.id : '', title: task ? task.title : '',
+                ...fieldIdentity(cb, 'slot'),
+            }))
+            .then((d) => {
+                if (!d || !d.ok) {
+                    toast(!d ? '연결이 필요합니다'
+                        : d.error === 'stale-schedule' ? '시간표가 바뀌었습니다. 새로고침해 주세요'
+                        : /[가-힣]/.test(d.error || '') ? d.error : '할 일을 꽂지 못했습니다');
+                    return;
+                }
+                paintSlotThings(slot, d.things_id);
+                syncTrackedField(trackField(doInput, 'slot', id, 'do_text'), d.do_text, true);
+                renderTaskPops(taskRows);
+                toast(d.things_id ? slot.dataset.start + ' 칸에 Things3 할 일을 꽂았습니다'
+                    : 'Things3 할 일을 뗐습니다');
+            });
+    }
+    // Things3 에서 완료한 할 일은 서버가 그 슬롯을 체크해 둔다. 그 결과를 화면에 맞춘다.
+    // 아직 못 보낸 내 체크가 있는 칸은 건드리지 않는다(내가 방금 한 것이 먼저다).
+    function applyPinnedDone(pinned) {
+        if (!Array.isArray(pinned) || !pinned.length) return;
+        const waiting = new Set(loadQueue().map((op) => op.writeKey));
+        pinned.forEach((p) => {
+            const cb = document.querySelector('.slot-check[data-slot="' + p.id + '"]');
+            if (!cb) return;
+            const tracked = trackField(cb, 'slot', p.id, 'done');
+            const value = p.done ? '1' : '0';
+            if (!waiting.has(tracked.key) && tracked.value !== value) syncTrackedField(tracked, value);
+        });
     }
 
     // 첫 화면용. 폴링이 처음 돌기 전까지는 서버가 그려 준 맨 위 목록이 유일한 자료다.
@@ -1326,20 +1422,26 @@
         const rows = [...document.querySelectorAll('#agenda-tasks .agenda-row.task')].map((r) => ({
             title: r.querySelector('.x')?.textContent || '',
             dl: r.querySelector('.dl')?.textContent || '',
+            id: r.dataset.id || '',
+            blocks: (r.dataset.blocks || '').split(',').filter(Boolean),
         }));
         renderTaskPops(rows);
     }
     let polling = false;
+    let doneEditSeq = 0;    // 슬롯 체크를 손으로 바꿀 때마다 오른다(폴링 응답이 그 앞의 것인지 가린다).
     function pollDay() {
         const form = document.querySelector('.day-form');
         if (!form || polling || !form.dataset.date) return;
         if (document.hidden) return;
         polling = true;
+        const seqAtStart = doneEditSeq;
         fetch('/api/day/' + form.dataset.date, { cache: 'no-store' })
             .then((r) => r.json())
             .then((data) => {
                 renderAgenda(data);
                 renderBlockAgendas(data);
+                // 요청을 보낸 뒤에 체크를 바꿨으면 이 응답은 그 전 상태라 쓰지 않는다(다음 폴링이 맞춘다).
+                if (seqAtStart === doneEditSeq) applyPinnedDone(data.pinned);
                 const w = document.querySelector('.cal-warn');
                 if (w) w.style.display = data.cal_enabled ? 'none' : '';
             })
@@ -1352,6 +1454,7 @@
         document.querySelectorAll('.slot-check').forEach((cb) => {
             const field = trackField(cb, 'slot', cb.dataset.slot, 'done');
             cb.addEventListener('change', () => {
+                doneEditSeq += 1;
                 cb.closest('.slot')?.classList.toggle('is-done', cb.checked);
                 saveTrackedField(field, fieldValue(cb));
             });
@@ -1501,7 +1604,9 @@
                     link('일정 캘린더 쓰기', d.events, '미설정');
                     link('성과 캘린더 쓰기', d.achieve, '미설정');
                     frag.appendChild(row('Things3', d.things?.ok === true,
-                        d.things?.ok ? d.things.today + '개 Today' : (d.things?.reason || '연결 안 됨')));
+                        d.things?.ok
+                            ? d.things.today + '개 Today' + (d.things.pending ? ' · 완료 대기 ' + d.things.pending + '건' : '')
+                            : (d.things?.reason || '연결 안 됨')));
                     frag.appendChild(row('AI', d.ai?.enabled ? true : null,
                         d.ai?.enabled ? d.ai.model : (d.ai?.has_key ? '주소·모델 필요' : '쓰지 않음')));
 
@@ -4452,6 +4557,14 @@
         const value = normalizeField(tracked.params.field, text);
         if (tracked.value === value) return;
         const fields = { ...tracked.params, value, expected_value: tracked.value };
+        // 할 일 글을 비워 저장하면 서버가 Things3 연결도 끊는다. 화면의 표시도 같이 내린다.
+        if (fields.field === 'do_text' && !value.trim()) {
+            const slot = tracked.el.closest('.slot');
+            if (slot?.querySelector('.slot-things')?.dataset.thingsId) {
+                paintSlotThings(slot, '');
+                renderTaskPops(taskRows);
+            }
+        }
         const isDone = fields.field === 'done';
         if (isDone) fields.done = value;
         enqueue({

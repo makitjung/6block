@@ -84,6 +84,8 @@ settings_routes._env_file_path = lambda: TEST_ENV
 REAL = {
     "things.enabled": things.enabled,
     "things.today_tasks": things.today_tasks,
+    "things.statuses": things.statuses,
+    "things.set_completed": things.set_completed,
     "gcal.events_for_date": gcal.events_for_date,
     "ai.enabled": ai.enabled,
     "ai.complete": ai.complete,
@@ -96,6 +98,8 @@ REAL = {
 # 외부 연동은 전부 끈다(구글 호출·AppleScript 권한창·AI 과금이 일어나지 않게).
 things.enabled = lambda: False
 things.today_tasks = lambda *a, **k: []
+things.statuses = lambda ids: None          # 완료 맞추기도 진짜 Things3 를 부르지 않게
+things.set_completed = lambda *a, **k: None
 gcal_write.enabled = lambda: False
 gcal_write.write_enabled = lambda which: False
 gcal_write.service_account_email = lambda: ""

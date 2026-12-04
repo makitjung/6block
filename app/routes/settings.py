@@ -53,7 +53,7 @@ from app.db import (
     template_has_times,
     set_setting,
 )
-from app.integrations import ai, gcal, gcal_write, things
+from app.integrations import ai, gcal, gcal_write, things, things_sync
 
 router = APIRouter()
 
@@ -146,7 +146,8 @@ def api_health():
                    "calendar": gcal_write.calendar_id("events")},
         "achieve": {"enabled": gcal_write.write_enabled("achieve"),
                     "calendar": gcal_write.calendar_id("achieve")},
-        "things": things.status(),
+        # pending 은 슬롯 완료를 아직 Things3 에 못 보낸 건수(다음 폴링 때 다시 보낸다).
+        "things": {**things.status(), "pending": things_sync.pending_count()},
         "ai": ai.status(),
         "backup": _backup_status(),
         "records": _record_status(),
