@@ -99,6 +99,9 @@
 ## 3. 주의사항
 
 - **Things3 연동은 macOS 전용**입니다. AppleScript로 Today 목록을 읽으므로 시스템 설정 > 개인정보 보호 및 보안 > 자동화에서 권한 허용이 필요합니다. Today 목록만 가져오며 시간 정보는 없습니다.
+- **Things3 할 일을 슬롯에 꽂습니다.** 블록의 `할 일`에서 할 일을 누르면 그 블록의 시각이 나오고, 시각을 누르면 그 칸에 꽂힙니다(빈 칸에는 제목이 들어가고, 이미 적어 둔 칸은 글을 두고 연결만 겁니다). 꽂은 칸에는 `Things` 표시가 붙고 누르면 Things3 가 그 할 일을 엽니다. 다시 누르거나 글을 비우면 떼어집니다.
+- **완료는 양쪽으로 맞춥니다.** 한 할 일을 꽂은 그날의 칸을 모두 완료하면 Things3 에서도 완료되고, 하나라도 풀면 다시 열립니다. Things3 에서 먼저 완료하면 그 할 일을 꽂은 칸 중 이미 시작한 칸이 체크됩니다(60초 폴링, 아직 오지 않은 칸은 그대로). 보내지 못한 것은 남겨 두었다가 다음 폴링 때 다시 보내고, 설정 탭 상태판에 `완료 대기 N건`으로 보입니다.
+- **Things3 태그로 블록을 지정합니다.** 할 일에 `B2` 같은 코어 블록 이름 태그를 달면 그 블록의 `할 일`에만 보입니다. 그런 태그가 없는 할 일은 모든 블록에 보입니다.
 - **구글 캘린더**는 "설정 및 공유 > 캘린더 통합 > iCal 형식의 **비공개** 주소(.ics)"를 `.env`의 `GCAL_ICAL_URL`에 넣어야 동작합니다. 비워두면 캘린더만 비활성화되고 앱은 정상 작동합니다.
 - **인증이 없습니다.** 서버는 `127.0.0.1:8000`에만 열리고, 밖에서는 **Tailscale serve가 HTTPS로만** 중계합니다(`https://<tailscale-호스트>` → `127.0.0.1:8000`). 같은 공유기의 다른 기기나 공개 인터넷에서는 포트에 직접 닿지 않습니다. 이 구성을 풀지 마세요.
 - 쓰기 요청(POST)은 **Origin/Referer 검사**로 다른 사이트에서 오는 요청(CSRF)을 막습니다. 다른 도메인·리버스 프록시로 접속해 저장이 403이 되면 `.env`의 `SIXBLOCK_ALLOWED_ORIGINS`에 그 호스트를 넣으세요.
@@ -198,7 +201,8 @@ app/
   integrations/
     gcal.py            구글 캘린더 비공개 iCal 파싱·캐시(읽기)
     gcal_write.py      고민·감상 → 구글 캘린더 '고민/결심' 쓰기(서비스계정)
-    things.py          Things3 Today(AppleScript) 읽기
+    things.py          Things3 Today(AppleScript) 읽기·할 일 추가·완료 상태 읽고 바꾸기
+    things_sync.py     슬롯에 꽂은 Things3 할 일과 슬롯 완료 표시 양방향 맞추기
   templates/           base·today·week·plan·analytics·settings·data·reflect (Jinja2)
   static/              app.js · style.css · sw.js · manifest.json · 아이콘
 scripts/

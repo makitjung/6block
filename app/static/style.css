@@ -720,6 +720,13 @@ textarea::placeholder, input::placeholder { color: var(--text-subtle); }
 }
 .slot-things[hidden] { display: none; }
 .slot-things:hover { border-color: var(--accent); }
+/* 좁은 화면에서는 글 칸이 60px 남짓이라 'Things' 글자를 두면 할 일이 안 보인다. 점 하나로 줄인다. */
+@media (max-width: 720px) {
+    .slot-things {
+        width: 8px; height: 8px; padding: 0; border: none; border-radius: 50%;
+        font-size: 0; background: var(--accent);
+    }
+}
 .slot-do:focus { background: var(--surface); border-color: var(--border-focus); }
 .slot-play {
     appearance: none; background: var(--surface); border: 1px solid var(--border);

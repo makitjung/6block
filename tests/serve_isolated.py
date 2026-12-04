@@ -1,6 +1,7 @@
 # 브라우저로 눈으로 확인할 때 쓰는 격리 서버. 임시 DB·임시 .env·외부연동 끔으로 띄운다.
 # 운영 DB(~/6block-data)와 8000 포트는 절대 건드리지 않는다.
 # 실행 · .venv/bin/python tests/serve_isolated.py   (포트는 SIXBLOCK_TEST_PORT, 기본 8024)
+# --fake-things 를 붙이면 메모리 안의 가짜 Things3 를 켠다(할 일 꽂기·완료 맞추기를 눈으로 볼 때).
 import os
 import pathlib
 import sys
@@ -49,6 +50,42 @@ settings_routes._env_file_path = lambda: TEST_ENV
 
 things.enabled = lambda: False
 things.today_tasks = lambda *a, **k: []
+things.statuses = lambda ids: None
+things.set_completed = lambda *a, **k: None
+
+if "--fake-things" in sys.argv:
+    # 진짜 Things3 대신 쓰는 가짜. 할 일 세 개와 그 상태를 메모리에만 둔다.
+    # 'Things3 에서 완료했다'는 상황은 POST /_fake_things/<id>/completed 로 만든다.
+    _FAKE = {
+        "FAKE-1": {"title": "보고서 초안 쓰기", "tags": [], "status": "open"},
+        "FAKE-2": {"title": "논문 읽기", "tags": ["B2", "학습"], "status": "open"},
+        "FAKE-3": {"title": "장보기", "tags": [], "status": "open"},
+    }
+
+    def _fake_set(things_id, done):
+        if things_id not in _FAKE:
+            return "missing"
+        _FAKE[things_id]["status"] = "completed" if done else "open"
+        return "ok"
+
+    things.enabled = lambda: True
+    things.today_tasks = lambda *a, **k: [
+        {"title": t["title"], "time": None, "time_min": None, "deadline": None,
+         "overdue": False, "tags": t["tags"], "id": tid}
+        for tid, t in _FAKE.items()
+    ]
+    things.statuses = lambda ids: {i: _FAKE.get(i, {}).get("status", "missing") for i in ids}
+    things.set_completed = _fake_set
+    things.add_todo = lambda title: True
+
+    @app.post("/_fake_things/{things_id}/{status}")
+    def _fake_things_set(things_id: str, status: str):
+        _FAKE[things_id]["status"] = status
+        return {things_id: _FAKE[things_id]["status"]}
+
+    @app.get("/_fake_things")
+    def _fake_things_all():
+        return {tid: t["status"] for tid, t in _FAKE.items()}
 gcal_write.enabled = lambda: False
 gcal_write.write_enabled = lambda which: False
 gcal_write.service_account_email = lambda: ""

@@ -4,13 +4,28 @@
     {
       "name": "6block",
       "runtimeExecutable": ".venv/bin/uvicorn",
-      "runtimeArgs": ["app.main:app", "--port", "8023"],
+      "runtimeArgs": [
+        "app.main:app",
+        "--port",
+        "8023"
+      ],
       "port": 8023
     },
     {
       "name": "6block-test",
       "runtimeExecutable": ".venv/bin/python",
-      "runtimeArgs": ["tests/serve_isolated.py"],
+      "runtimeArgs": [
+        "tests/serve_isolated.py"
+      ],
+      "port": 8024
+    },
+    {
+      "name": "6block-test-things",
+      "runtimeExecutable": ".venv/bin/python",
+      "runtimeArgs": [
+        "tests/serve_isolated.py",
+        "--fake-things"
+      ],
       "port": 8024
     }
   ]
