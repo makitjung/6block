@@ -39,7 +39,7 @@ from app.db import (
     template_day_blocks,
     template_has_times,
 )
-from app.integrations import ai, gcal
+from app.integrations import ai, block_export, gcal
 
 router = APIRouter()
 
@@ -317,6 +317,16 @@ def _week_view(request: Request, monday: date):
     )
 
 
+def _export_soon():
+    """주간 탭에서 고친 것(목표·블록 이름·약속·다짐·템플릿)을 캘린더에 곧 반영한다.
+
+    한 번에 여러 날이 바뀌므로 하루씩 알리지 않고 두 주 전체 점검을 바로 돌린다
+    (내용이 같은 이벤트는 지문이 같아 구글을 부르지 않는다).
+    """
+    block_export.reset_window_timer()
+    block_export.tick()
+
+
 @router.post("/week/save/{week_start_str}")
 async def save_week(week_start_str: str, request: Request):
     d0 = _parse_date(week_start_str)
@@ -405,6 +415,7 @@ async def save_week(week_start_str: str, request: Request):
                     "UPDATE blocks SET category_id = ?, updated_at = ? WHERE id = ?",
                     (cid, now, sid),
                 )
+    _export_soon()
     return RedirectResponse(url=f"/week/{week_start_str}", status_code=303)
 
 
@@ -774,6 +785,7 @@ async def week_apply_template(request: Request):
             _mark_applied(conn, "week", ws, kind, part["id"], now)
         _mark_applied(conn, "week", ws, "W", tid, now)
     out["ok"] = True
+    _export_soon()
     return JSONResponse(out)
 
 
@@ -841,6 +853,7 @@ async def day_apply_template(request: Request):
             conn.execute("ROLLBACK TO day_template")
         conn.execute("RELEASE day_template")
     out["ok"] = True
+    _export_soon()
     return JSONResponse(out)
 
 
@@ -882,6 +895,7 @@ async def week_item_to_theme(request: Request):
             "theme_text = excluded.theme_text, updated_at = excluded.updated_at",
             (ws, label, text, now),
         )
+    _export_soon()
     return JSONResponse({"ok": True, "label": label, "text": text})
 
 
@@ -946,4 +960,5 @@ async def week_decompose_themes(request: Request):
                 (ws, label, gen, now),
             )
             filled += 1
+    _export_soon()
     return JSONResponse({"ok": True, "filled": filled, "used_ai": used_ai})

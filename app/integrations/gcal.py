@@ -7,6 +7,7 @@ from datetime import date, datetime, timedelta
 from zoneinfo import ZoneInfo
 
 from app.config import GCAL_CALENDARS
+from app.integrations import gcal_write
 
 KST = ZoneInfo("Asia/Seoul")
 _CACHE_TTL = 120  # 초. 같은 .ics를 2분 동안 재사용(구글 피드 갱신 지연이 더 큼).
@@ -137,6 +138,10 @@ def _to_kst(dt: datetime) -> datetime:
 
 
 def _normalize(comp, color: str, cal_name: str) -> dict | None:
+    # 블록 내보내기가 같은 캘린더에 올린 이벤트는 6block 이 이미 가진 내용이라 다시 읽지 않는다
+    # (읽으면 오늘 탭 일정 칸에 블록이 한 번 더 보인다).
+    if gcal_write.is_block_event(str(comp.get("UID", "")), str(comp.get("DESCRIPTION", ""))):
+        return None
     summary = str(comp.get("SUMMARY", "")).strip() or "(제목 없음)"
     location = str(comp.get("LOCATION", "")).strip() or None
     dtstart = comp.get("DTSTART")

@@ -6,6 +6,9 @@
 - 이름·계획·칸 할 일 중 하나라도 있는 코어 블록만 이벤트가 된다. 다 비우면 이벤트를 지운다.
 - 이벤트 id 는 (캘린더, 날짜, 블록)에서 정해지는 값이라, 같은 블록을 두 번 만들 일이 없다.
 - 내용의 지문(hash)이 마지막으로 보낸 것과 같으면 구글을 부르지 않는다.
+- 주간 탭에서 정한 것(그 주 목표·블록 이름·약속·다짐)은 월~일을 덮는 종일 이벤트 하나로
+  올린다. 장부(block_export)에는 그 주 월요일 날짜와 '주간' 라벨로 적는다.
+- 블록 캘린더를 따로 정하지 않으면 '일정' 캘린더에 함께 올린다(gcal_write._FALLBACK).
 """
 import hashlib
 import json
@@ -13,14 +16,15 @@ import threading
 import time
 from datetime import date, datetime, timedelta
 
-from app.common import KST, week_start
+from app.common import CORE_LABELS, KST, week_start
 from app.db import get_conn
 from app.integrations import gcal_write
 
 WINDOW_DAYS = 14        # 오늘 포함 두 주
 _DEBOUNCE = 3.0         # 초. 자동저장이 잇달아 와도 한 번에 모아 보낸다.
 _WINDOW_TTL = 300       # 초. 두 주 전체를 훑는 것은 5분에 한 번이면 충분하다.
-_MARKER = "(6block 블록)"
+_MARKER = gcal_write.BLOCK_MARKER   # 읽는 쪽이 이 표시로 블록 이벤트를 걸러 낸다
+WEEK_LABEL = "주간"                 # 장부에서 주간 이벤트를 적는 라벨(날짜 칸에는 그 주 월요일)
 
 _sync_lock = threading.Lock()
 _pending_lock = threading.Lock()
@@ -121,6 +125,67 @@ def build_events(conn, date_str: str) -> dict[str, dict] | None:
     return out
 
 
+def build_week_event(conn, week_start_str: str) -> dict | None:
+    """그 주 주간 탭 내용을 월~일 종일 이벤트 하나로 만든다. 적은 것이 없으면 None.
+
+    가벼운 단상을 적는 '메모'는 남에게 보일 수 있는 캘린더에 올리지 않는다.
+    """
+    meta = conn.execute(
+        "SELECT weekly_goal, appointments, vow FROM weekly_meta WHERE week_start = ?",
+        (week_start_str,),
+    ).fetchone()
+    goals = [
+        f"· {r['title'].strip()}: {' '.join(r['goal_text'].split())}"
+        for r in conn.execute(
+            "SELECT i.title, g.goal_text FROM weekly_lt_goal g JOIN lt_item i ON i.id = g.item_id "
+            "WHERE g.week_start = ? AND i.masked = 0 AND TRIM(COALESCE(g.goal_text, '')) != '' "
+            "ORDER BY i.start_date, i.id", (week_start_str,),
+        )
+    ]
+    free = [g.strip() for g in ((meta["weekly_goal"] if meta else "") or "").split("\n") if g.strip()]
+    goals += [f"· {g}" for g in free]
+    themes = {
+        r["block_label"]: " ".join((r["theme_text"] or "").split())
+        for r in conn.execute(
+            "SELECT block_label, theme_text FROM weekly_block_themes WHERE week_start = ?",
+            (week_start_str,),
+        )
+    }
+    names = [f"{lbl} {themes[lbl]}" for lbl in CORE_LABELS if themes.get(lbl)]
+    appointments = ((meta["appointments"] if meta else "") or "").strip()
+    vow = ((meta["vow"] if meta else "") or "").strip()
+    if not (goals or names or appointments or vow):
+        return None
+    parts = []
+    if goals:
+        parts.append("이번 주 목표\n" + "\n".join(goals))
+    if names:
+        parts.append("블록 이름\n" + "\n".join(names))
+    if appointments:
+        parts.append("약속\n" + appointments)
+    if vow:
+        parts.append("다짐\n" + vow)
+    parts.append(_MARKER)
+    # 제목에는 이번 주 목표를 ' / ' 로 모두 이어 붙인다. 캘린더 주간 보기 맨 위 띠 하나에
+    # 목표가 다 보이게 하려는 것이다(눌러 열지 않아도). 목표가 없으면 다짐 첫 줄,
+    # 그것도 없으면 블록 이름을 쓴다. 다짐·약속·블록 이름은 설명에 그대로 남는다.
+    head = (" / ".join(g[2:] for g in goals)
+            or (vow.splitlines()[0] if vow else "")
+            or " / ".join(names))
+    monday = datetime.strptime(week_start_str, "%Y-%m-%d").date()
+    return {
+        "summary": f"주간 · {head}"[:200],
+        "description": "\n\n".join(parts),
+        # 종일 이벤트의 끝 날짜는 '그 날은 빼고'라서 다음 주 월요일을 적어야 일요일까지 덮는다.
+        "start": {"date": monday.isoformat()},
+        "end": {"date": (monday + timedelta(days=7)).isoformat()},
+        "reminders": {"useDefault": False, "overrides": []},
+        "transparency": "transparent",
+        "status": "confirmed",
+        "extendedProperties": {"private": {"sixblock": "week"}},
+    }
+
+
 def _fingerprint(body: dict) -> str:
     return hashlib.sha1(json.dumps(body, sort_keys=True, ensure_ascii=False).encode()).hexdigest()
 
@@ -156,9 +221,35 @@ def sync_date(date_str: str, *, force: bool = False) -> dict:
             return result
         have = {
             r["block_label"]: r for r in conn.execute(
-                "SELECT * FROM block_export WHERE date = ?", (date_str,)
+                "SELECT * FROM block_export WHERE date = ? AND block_label != ?",
+                (date_str, WEEK_LABEL),
             )
         }
+    return _apply(svc, calendar, date_str, wanted, have, force, result)
+
+
+def sync_week(week_start_str: str, *, force: bool = False) -> dict:
+    """그 주 주간 이벤트를 캘린더와 맞춘다. 주간 탭을 다 비우면 이벤트를 지운다."""
+    result = {"put": 0, "deleted": 0, "failed": 0}
+    calendar = gcal_write.calendar_id("blocks")
+    svc = gcal_write._svc() if enabled() else None
+    if svc is None or not calendar:
+        return result
+    with get_conn() as conn:
+        body = build_week_event(conn, week_start_str)
+        have = {
+            r["block_label"]: r for r in conn.execute(
+                "SELECT * FROM block_export WHERE date = ? AND block_label = ?",
+                (week_start_str, WEEK_LABEL),
+            )
+        }
+    wanted = {WEEK_LABEL: body} if body else {}
+    return _apply(svc, calendar, week_start_str, wanted, have, force, result)
+
+
+def _apply(svc, calendar: str, date_str: str, wanted: dict, have: dict, force: bool,
+           result: dict) -> dict:
+    """원하는 이벤트(wanted)와 장부(have)를 비교해 만들고·고치고·지운다."""
     jobs = []      # (할 일, 라벨, 캘린더, 이벤트 id, 내용, 지문)
     for label in sorted(set(wanted) | set(have)):
         body, row = wanted.get(label), have.get(label)
@@ -229,6 +320,12 @@ def sync_window(*, force: bool = False) -> dict:
             for k in ("put", "deleted", "failed"):
                 total[k] += r[k]
             total["days"] += 1
+        # 두 주에 걸친 주(보통 셋)의 주간 이벤트도 함께 맞춘다.
+        weeks = sorted({week_start(today + timedelta(days=i)).isoformat() for i in range(WINDOW_DAYS)})
+        for wk in weeks:
+            r = sync_week(wk, force=force)
+            for k in ("put", "deleted", "failed"):
+                total[k] += r[k]
     return total
 
 

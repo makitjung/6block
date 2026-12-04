@@ -123,6 +123,19 @@ def _norm_kind(kind: str) -> str:
     return k if k in _KINDS else "고민"
 
 
+# 블록 내보내기(block_export)가 만든 이벤트를 알아보는 표시.
+# 블록 이벤트를 이미 쓰던 캘린더(일정·고결감 등)에 함께 내보내도, 그 캘린더를 읽는 쪽이
+# 이 두 표시로 걸러 내므로 오늘 탭 일정이나 고결감 기록으로 되돌아 들어오지 않는다.
+BLOCK_MARKER = "(6block 블록)"
+_BLOCK_ID = re.compile(r"b6[0-9a-f]{32}")
+
+
+def is_block_event(event_id: str | None = "", description: str | None = "") -> bool:
+    """블록 내보내기가 만든 이벤트인지. id(iCal 에서는 UID '…@google.com')나 설명의 표시로 본다."""
+    ev = (event_id or "").strip().split("@", 1)[0]
+    return bool(_BLOCK_ID.fullmatch(ev)) or BLOCK_MARKER in (description or "")
+
+
 def parse_summary(summary: str):
     """'[종류] 제목' → (kind, title). 형식이 아니면 (고민, 통째 제목).
 
@@ -221,8 +234,13 @@ WRITE_CALENDARS = {
 }
 
 
-def calendar_id(which: str) -> str:
-    """쓰기용 캘린더 ID. 설정에 넣은 값이 우선, 없으면 .env 값."""
+# 따로 정하지 않았을 때 대신 쓰는 캘린더. 블록·주간 계획은 전용 캘린더를 만들지 않아도
+# 이미 쓰는 '일정' 캘린더에 기본으로 올라간다(블록 이벤트는 읽는 쪽이 걸러 내므로 겹치지 않는다).
+_FALLBACK = {"blocks": "events"}
+
+
+def own_calendar_id(which: str) -> str:
+    """그 용도에 '직접' 정한 캘린더 ID(설정 → .env). 대신 쓰는 캘린더는 보지 않는다."""
     key, env_value, _label = WRITE_CALENDARS[which]
     try:
         from app.db import get_settings
@@ -231,6 +249,14 @@ def calendar_id(which: str) -> str:
     except Exception:
         v = ""
     return v or env_value
+
+
+def calendar_id(which: str) -> str:
+    """쓰기용 캘린더 ID. 직접 정한 값이 우선이고, 없으면 대신 쓰는 캘린더(_FALLBACK)."""
+    own = own_calendar_id(which)
+    if own or which not in _FALLBACK:
+        return own
+    return own_calendar_id(_FALLBACK[which])
 
 
 def write_enabled(which: str) -> bool:
@@ -446,8 +472,8 @@ def list_reflection_events(start: date, end: date, *, strict=False) -> list[dict
             ).execute()
             for it in resp.get("items", []):
                 ev_id = it.get("id")
-                if not ev_id:
-                    continue
+                if not ev_id or is_block_event(ev_id, it.get("description")):
+                    continue        # 같은 캘린더에 내보낸 블록 이벤트는 고결감 기록이 아니다
                 private = it.get("extendedProperties", {}).get("private", {})
                 revision = private.get("sixblockRevision", "")
                 if it.get("status") == "cancelled":

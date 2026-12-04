@@ -340,18 +340,18 @@
         </section>
 
         <section class="card">
-            <h2 class="card-title">블록 캘린더 내보내기 <span class="card-sub">B1~B6 이름·계획·30분 칸 할 일을 시간 이벤트로 · 오늘부터 두 주</span></h2>
+            <h2 class="card-title">블록·주간 캘린더 내보내기 <span class="card-sub">B1~B6 이름·계획·30분 칸 할 일은 시간 이벤트로, 주간 목표·블록 이름·약속·다짐은 그 주 종일 이벤트로 · 오늘부터 두 주</span></h2>
             <div class="set-data-row">
                 <span class="set-label">캘린더 ID</span>
-                <input type="text" id="set-blocks-cal" value="{{ blocks_calendar_id }}" placeholder="...@group.calendar.google.com" autocomplete="off" spellcheck="false">
+                <input type="text" id="set-blocks-cal" value="{{ blocks_calendar_id }}" placeholder="비워 두면 위 '일정' 캘린더에 함께 올립니다" autocomplete="off" spellcheck="false">
             </div>
             <div class="set-data-row">
                 <span class="set-label">상태</span>
-                <span class="set-events-status {% if gcal_blocks_on %}ok{% else %}bad{% endif %}" id="set-blocks-status">{% if gcal_blocks_on %}켜짐 · 연결됨{% else %}꺼짐 · ID 입력 필요{% endif %}</span>
+                <span class="set-events-status {% if gcal_blocks_on %}ok{% else %}bad{% endif %}" id="set-blocks-status">{{ blocks_status_text | default('켜짐 · 연결됨' if gcal_blocks_on else '꺼짐 · ID 입력 필요') }}</span>
                 <button type="button" class="ghost-btn" id="set-blocks-test">연결 테스트</button>
                 <button type="button" class="ghost-btn" id="set-blocks-export">지금 내보내기</button>
             </div>
-            <p class="set-events-hint">다른 일정과 섞이지 않게 구글 캘린더에서 전용 캘린더(예: 6block 블록)를 새로 만들어 쓰세요. 이 캘린더를 위 '일정 읽기'에 넣으면 같은 일정이 두 번 보입니다.</p>
+            <p class="set-events-hint">비워 두면 기본으로 위 '일정' 캘린더에 함께 올립니다. 블록 이벤트는 설명 끝의 '(6block 블록)' 표시로 알아보아 오늘 탭 일정·고결감으로 다시 읽어 오지 않고, 지우거나 고칠 때도 6block이 만든 것만 건드립니다. 휴대폰 캘린더에서 블록만 따로 켜고 끄고 싶을 때만 전용 캘린더를 새로 만드세요.</p>
             {% if sa_email %}
             <p class="set-events-hint mono">이 캘린더도 같은 계정에 '변경 권한'으로 공유해야 합니다 · {{ sa_email }}</p>
             {% endif %}

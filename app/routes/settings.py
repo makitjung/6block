@@ -295,8 +295,10 @@ def settings_view(request: Request):
             "gcal_events_on": gcal_write.write_enabled("events"),
             "achieve_calendar_id": gcal_write.calendar_id("achieve"),
             "gcal_achieve_on": gcal_write.write_enabled("achieve"),
-            "blocks_calendar_id": gcal_write.calendar_id("blocks"),
+            # 입력 칸에는 직접 정한 값만 보인다(비어 있으면 '일정' 캘린더에 함께 올린다).
+            "blocks_calendar_id": gcal_write.own_calendar_id("blocks"),
             "gcal_blocks_on": gcal_write.write_enabled("blocks"),
+            "blocks_status_text": _blocks_status_text(),
             "sa_email": gcal_write.service_account_email(),
             "ai_status": ai.status(),
             "env_path": str(_env_file_path()),
@@ -478,7 +480,17 @@ async def settings_blocks_calendar(request: Request):
     value = (form.get("value") or "").strip()
     set_setting("gcal_blocks_calendar_id", value)
     block_export.reset_window_timer()
-    return JSONResponse({"ok": True, "enabled": gcal_write.write_enabled("blocks")})
+    return JSONResponse({"ok": True, "enabled": gcal_write.write_enabled("blocks"),
+                         "status": _blocks_status_text()})
+
+
+def _blocks_status_text() -> str:
+    """블록 캘린더 상태 한 줄. 직접 정한 캘린더인지, '일정' 캘린더에 함께 올리는지 알려 준다."""
+    if not gcal_write.write_enabled("blocks"):
+        return "꺼짐 · ID 입력 필요"
+    if gcal_write.own_calendar_id("blocks"):
+        return "켜짐 · 전용 캘린더"
+    return "켜짐 · 일정 캘린더에 함께"
 
 
 @router.post("/settings/blocks-calendar/test")
@@ -491,7 +503,7 @@ async def settings_blocks_calendar_test():
 async def settings_blocks_calendar_export():
     """오늘부터 두 주 치 코어 블록을 지금 바로 캘린더에 맞춘다(내용이 같은 것은 건너뛴다)."""
     if not gcal_write.write_enabled("blocks"):
-        return JSONResponse({"ok": False, "error": "블록 캘린더 ID를 먼저 넣어 주세요"},
+        return JSONResponse({"ok": False, "error": "블록 또는 일정 캘린더 ID를 먼저 넣어 주세요"},
                             status_code=400)
     result = await _off_loop(block_export.sync_window)
     return JSONResponse({"ok": not result["failed"], **result})

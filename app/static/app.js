@@ -2617,16 +2617,17 @@
         // 블록 캘린더 내보내기: 캘린더 ID 자동 저장 + 연결 테스트 + 지금 내보내기
         const blkCal = document.getElementById('set-blocks-cal');
         const blkStatus = document.getElementById('set-blocks-status');
-        const setBlkStatus = (on) => {
+        const setBlkStatus = (on, text) => {
             if (!blkStatus) return;
-            blkStatus.textContent = on ? '켜짐 · 연결됨' : '꺼짐 · ID 입력 필요';
+            // 서버가 '전용 캘린더'인지 '일정 캘린더에 함께'인지 알려 주면 그 말을 쓴다.
+            blkStatus.textContent = text || (on ? '켜짐 · 연결됨' : '꺼짐 · ID 입력 필요');
             blkStatus.classList.toggle('ok', !!on);
             blkStatus.classList.toggle('bad', !on);
         };
         blkCal?.addEventListener('change', () => {
             postForm('/settings/blocks-calendar', { value: blkCal.value.trim() }).then((d) => {
                 if (!d) return;
-                setBlkStatus(d.enabled);
+                setBlkStatus(d.enabled, d.status);
                 toast('블록 캘린더 ID 저장');
             });
         });

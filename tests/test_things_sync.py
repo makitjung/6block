@@ -179,17 +179,30 @@ def test_칸을_완료하면_Things도_완료되고_풀면_다시_열린다(clie
     assert _link("T1")["seen_done"] == 0
 
 
-def test_여러_칸에_꽂으면_모두_완료해야_Things가_완료된다(client, fake):
+def test_여러_칸에_꽂으면_마지막_칸을_완료해야_Things가_완료된다(client, fake):
     fake.state["T1"] = "open"
     a, b = _slots(client)[:2]
     _pin(client, a["id"], "T1")
     _pin(client, b["id"], "T1")
     client.post(f"/slot/done/{a['id']}", data={"done": "1"})
-    assert fake.calls == [] and fake.state["T1"] == "open"
+    assert fake.calls == [] and fake.state["T1"] == "open", "앞 칸만 끝내면 아직 하는 중이다"
     client.post(f"/slot/done/{b['id']}", data={"done": "1"})
     assert fake.state["T1"] == "completed"
     client.post(f"/slot/done/{a['id']}", data={"done": "0"})
+    assert fake.state["T1"] == "completed", "앞 칸 체크를 풀어도 마지막 칸이 끝났으면 그대로"
+    client.post(f"/slot/done/{b['id']}", data={"done": "0"})
     assert fake.state["T1"] == "open"
+
+
+def test_앞_칸에서_못_하고_뒤_칸에서_끝내도_Things가_완료된다(client, fake):
+    # 13:00 에 꽂아 두고 못 한 채, 15:10 에 다시 꽂아 끝낸 날
+    fake.state["T1"] = "open"
+    early, _, late = _slots(client)[:3]
+    _pin(client, early["id"], "T1")
+    _pin(client, late["id"], "T1")
+    client.post(f"/slot/done/{late['id']}", data={"done": "1"})
+    assert fake.state["T1"] == "completed"
+    assert _slot(early["id"])["done"] == 0, "앞 칸은 손대지 않는다"
 
 
 def test_꽂지_않은_칸은_Things를_부르지_않는다(client, fake):

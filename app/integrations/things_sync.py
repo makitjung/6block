@@ -1,9 +1,10 @@
 # 슬롯에 꽂아 둔 Things3 할 일과 슬롯의 완료 표시를 양쪽으로 맞추는 모듈
 """규칙 세 가지.
 
-1. 6block → Things3 · 한 할 일을 꽂은 그날의 슬롯이 '모두' 완료되면 Things3 에서도 완료한다.
-   그 상태가 깨지면(하나라도 체크를 풀면) Things3 에서 다시 연다. 할 일 하나를 여러 칸에
-   걸쳐 하는 경우, 첫 칸만 체크했다고 Things3 에서 끝난 일이 되면 안 되기 때문이다.
+1. 6block → Things3 · 한 할 일을 꽂은 그날의 슬롯 중 '가장 늦은 칸'이 완료되면 Things3 에서도
+   완료하고, 그 칸의 체크를 풀면 Things3 에서 다시 연다. 할 일 하나를 여러 칸에 걸쳐 하는
+   경우 첫 칸만 체크했다고 끝난 일이 되면 안 되고, 앞 칸에서 못 하고 뒤 칸에서 끝낸 경우에는
+   비어 있는 앞 칸이 완료를 막으면 안 되기 때문이다.
 2. Things3 → 6block · Things3 에서 완료로 '바뀐 순간' 한 번만, 그 할 일을 꽂은 오늘 슬롯 중
    이미 시작한 칸을 완료로 체크한다. 아직 오지 않은 칸은 하지도 않은 시간이라 두고,
    상태가 그대로일 때는 손대지 않는다(사람이 푼 체크를 폴링이 되돌리지 않게).
@@ -29,12 +30,17 @@ def _now() -> str:
 
 
 def all_done(conn, date_str: str, things_id: str) -> bool:
-    """그날 이 할 일을 꽂은 슬롯이 하나 이상 있고 모두 완료인지."""
+    """그날 이 할 일을 꽂은 슬롯 중 '가장 늦은 칸'이 완료인지.
+
+    예전에는 꽂은 칸이 모두 완료여야 했는데, 13:00 에 하려다 못 하고 15:10 에 끝낸 날은
+    13:00 칸이 빈 채로 남아 Things3 가 끝내 완료되지 않았다. 마지막 칸을 체크했다는 것은
+    그 일을 마쳤다는 뜻이고, 여러 칸에 나눠 하는 일은 여전히 마지막 칸까지 가야 완료된다.
+    """
     row = conn.execute(
-        "SELECT COUNT(*) AS n, COALESCE(SUM(done), 0) AS d FROM slots "
-        "WHERE date = ? AND things_id = ?", (date_str, things_id),
+        "SELECT done FROM slots WHERE date = ? AND things_id = ? "
+        "ORDER BY start_time DESC, slot_index DESC LIMIT 1", (date_str, things_id),
     ).fetchone()
-    return row["n"] > 0 and row["d"] == row["n"]
+    return bool(row and row["done"])
 
 
 def link(conn, things_id: str, seen_done: bool | None = None):
