@@ -899,6 +899,20 @@ textarea::placeholder, input::placeholder { color: var(--text-subtle); }
     display: flex; gap: 4px; align-items: baseline;
 }
 .mini-ev .t { font-variant-numeric: tabular-nums; font-weight: 700; }
+/* 주간 7일 격자 블록 안의 30분 칸 할 일. 한 줄로 자르고, 다 한 것은 옅게 ✓ 를 단다. */
+.mini-todo {
+    font-size: 10.5px; color: var(--text); margin-top: 3px; line-height: 1.3;
+    display: flex; gap: 4px; align-items: flex-start; min-width: 0;
+}
+.mini-todo .t { font-variant-numeric: tabular-nums; color: var(--text-soft); flex: none; }
+.mini-todo .x {
+    flex: 1 1 auto; min-width: 0; overflow: hidden; overflow-wrap: anywhere;
+    display: -webkit-box; -webkit-line-clamp: 2; -webkit-box-orient: vertical;   /* 좁은 칸에서도 두 줄까지 */
+}
+.mini-todo .n { flex: none; color: var(--text-soft); font-variant-numeric: tabular-nums; }
+.mini-todo .ok { flex: none; color: var(--accent); font-weight: 700; }
+.mini-todo.is-done .x { color: var(--text-soft); }
+.mini-todo.is-routine .x { color: var(--text-soft); font-style: italic; }
 
 /* 주간 7일보기 미니블록(구분만 편집 · 이름은 위 카드에서 고친다) */
 .mini-go { display: inline-flex; align-items: center; gap: 2px; }

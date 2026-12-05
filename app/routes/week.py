@@ -99,6 +99,29 @@ def week_view_for(request: Request, date_str: str):
     return _week_view(request, week_start(d))
 
 
+def _slot_runs(rows) -> dict[int, list[dict]]:
+    """블록마다 30분 칸 할 일을 줄로 만든다. 이어진 칸에 같은 할 일이면 한 줄로 묶는다.
+
+    한 블록 네 칸에 '전기 수학 기초'를 다 적는 일이 흔해서, 칸마다 한 줄씩 그리면
+    좁은 7일 격자가 같은 글로 가득 찬다. 묶은 줄은 첫 칸 시각과 칸 수(n),
+    그중 완료한 칸 수(done)를 가진다.
+    """
+    out: dict[int, list[dict]] = {}
+    for s in rows:
+        text = " ".join(s["do_text"].split())
+        runs = out.setdefault(s["block_id"], [])
+        last = runs[-1] if runs else None
+        if last and last["text"] == text and last["next"] == s["slot_index"]:
+            last["n"] += 1
+            last["done"] += s["done"]
+            last["next"] += 1
+            last["routine"] = last["routine"] and bool(s["is_routine"])
+        else:
+            runs.append({"time": s["start_time"], "text": text, "n": 1, "done": s["done"],
+                         "next": s["slot_index"] + 1, "routine": bool(s["is_routine"])})
+    return out
+
+
 def _week_view(request: Request, monday: date):
     dates = [(monday + timedelta(days=i)).strftime("%Y-%m-%d") for i in range(7)]
     placeholders = ",".join("?" * len(dates))
@@ -117,6 +140,13 @@ def _week_view(request: Request, monday: date):
             f"WHERE date IN ({placeholders}) ORDER BY date, block_order",
             dates,
         ).fetchall()
+        # 30분 칸에 적은 할 일. 7일 격자의 각 블록 안에 그대로 보인다.
+        slot_todos = _slot_runs(conn.execute(
+            f"SELECT block_id, slot_index, start_time, do_text, done, is_routine FROM slots "
+            f"WHERE date IN ({placeholders}) AND TRIM(COALESCE(do_text, '')) != '' "
+            f"ORDER BY block_id, slot_index",
+            dates,
+        ))
         categories = [
             dict(r)
             for r in conn.execute(
@@ -310,6 +340,7 @@ def _week_view(request: Request, monday: date):
             "week_groups": week_groups,
             "core_labels": CORE_LABELS,
             "week_block_events": week_block_events,
+            "slot_todos": slot_todos,
             "week_allday": week_allday,
             "cal_enabled": gcal.enabled(),
             "today": today_str(),

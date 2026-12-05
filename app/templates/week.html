@@ -203,6 +203,14 @@
                            aria-label="{{ d }} {{ b.block_label }} 이름">
                     {% endif %}
                     {% if b.plan_text %}<div class="mini-plan">{{ b.plan_text }}</div>{% endif %}
+                    {# 30분 칸 할 일. 이어진 칸의 같은 할 일은 한 줄(×칸 수)로 묶여 온다.
+                       옛 서버 코드로 그려도 깨지지 않게 default 를 둔다. #}
+                    {% for t in (slot_todos | default({})).get(b.id, []) %}
+                    <div class="mini-todo{% if t.done == t.n %} is-done{% endif %}{% if t.routine %} is-routine{% endif %}"
+                         title="{{ t.time }} {{ t.text }}{% if t.n > 1 %} · {{ t.n }}칸{% endif %}{% if t.done %} · 완료 {{ t.done }}/{{ t.n }}{% endif %}">
+                        <span class="t">{{ t.time }}</span><span class="x">{{ t.text }}</span>{% if t.n > 1 %}<span class="n">×{{ t.n }}</span>{% endif %}{% if t.done == t.n %}<span class="ok" aria-label="완료">✓</span>{% elif t.done %}<span class="n">{{ t.done }}/{{ t.n }}</span>{% endif %}
+                    </div>
+                    {% endfor %}
                     {% for ev in week_block_events.get(d, {}).get(b.block_order, []) %}
                     <div class="mini-ev cal-{{ ev.color }}"><span class="t">{{ ev.time }}</span><span>{{ ev.title }}</span></div>
                     {% endfor %}
