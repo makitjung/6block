@@ -3502,11 +3502,14 @@
             const weekly = item.querySelector('input[name^="theme_"]');
             const label = item.dataset.label;
             weekly?.addEventListener('input', () => {
-                const ph = weekly.value.trim() || '이름';
+                const ph = weekly.value.trim();
                 document.querySelectorAll('.mini-block').forEach((mb) => {
                     if (mb.querySelector('.mini-head strong')?.textContent.trim() !== label) return;
                     const el = mb.querySelector('.mini-name');
-                    if (el) el.placeholder = ph;
+                    if (!el) return;
+                    // 주간 이름을 비우면 그 칸 할 일의 핵심(data-todo)으로 돌아간다.
+                    el.placeholder = ph || el.dataset.todo || '이름';
+                    el.classList.toggle('from-todo', !ph && !!el.dataset.todo);
                 });
             });
         });

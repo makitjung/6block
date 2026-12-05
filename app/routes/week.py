@@ -1,4 +1,5 @@
 # 주간 화면(주간 목표·블록 테마·통계·7일 보기)과 그 저장을 담당하는 라우터
+import re
 from datetime import date, datetime, timedelta
 
 from fastapi import APIRouter, Request
@@ -120,6 +121,30 @@ def _slot_runs(rows) -> dict[int, list[dict]]:
             runs.append({"time": s["start_time"], "text": text, "n": 1, "done": s["done"],
                          "next": s["slot_index"] + 1, "routine": bool(s["is_routine"])})
     return out
+
+
+def _todo_name(runs: list[dict]) -> tuple[str, str]:
+    """블록 칸 할 일을 이름 칸에 넣을 짧은 글(핵심)과, 마우스를 올리면 볼 전체 목록으로 만든다.
+
+    이름 칸은 열 글자 남짓이라, 그 블록에서 칸을 가장 많이 차지한 할 일을 앞에 두고
+    둘째까지만 ' · ' 로 잇는다. 나머지는 '외 N' 으로 줄인다. 고정할일이 자동으로 채운 것은
+    사람이 적은 할 일이 하나도 없을 때만 쓴다.
+    """
+    if not runs:
+        return "", ""
+    mine = [r for r in runs if not r["routine"]] or runs
+    order: dict[str, int] = {}
+    for r in mine:
+        order[r["text"]] = order.get(r["text"], 0) + r["n"]
+    ranked = sorted(order, key=lambda t: -order[t])          # 같으면 먼저 나온 순서 유지
+    short = [re.sub(r"\s*→\s*", "→", t) for t in ranked]
+    name = " · ".join(short[:2]) + (f" 외 {len(short) - 2}" if len(short) > 2 else "")
+    detail = "\n".join(
+        f"{r['time']} {r['text']}" + (f" ×{r['n']}" if r["n"] > 1 else "")
+        + (" ✓" if r["done"] == r["n"] else (f" {r['done']}/{r['n']}" if r["done"] else ""))
+        for r in runs
+    )
+    return name, detail
 
 
 def _week_view(request: Request, monday: date):
@@ -340,7 +365,10 @@ def _week_view(request: Request, monday: date):
             "week_groups": week_groups,
             "core_labels": CORE_LABELS,
             "week_block_events": week_block_events,
-            "slot_todos": slot_todos,
+            # 블록 id → (이름 칸에 넣을 핵심, 전체 목록). 그 날 이름·주간 이름이 비었을 때 쓴다.
+            # 이름을 새로 지은 까닭: 예전 서버가 같은 이름(slot_todos)으로 다른 모양을 넘겨
+            # 재시작 전 화면이 깨졌다. 템플릿이 먼저 나가는 이 앱에서는 모양이 바뀌면 이름도 바꾼다.
+            "todo_names": {bid: _todo_name(runs) for bid, runs in slot_todos.items()},
             "week_allday": week_allday,
             "cal_enabled": gcal.enabled(),
             "today": today_str(),
