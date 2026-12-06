@@ -1,4 +1,4 @@
-# 6블록 자동 규칙: 고정 모임(일 B6 주식모임, 목 B5·B6 지영), 구글캘린더 모임 반영, 할 일 있는 블록 코어 지정
+# 6블록 자동 규칙: 고정 모임, 구글캘린더 모임 반영, B1 고정 포모, 할 일 있는 블록 코어 지정
 """앞으로 WINDOW 일 동안의 블록에 규칙을 맞춘다. 10분마다(그리고 수동 실행 때) 돈다.
 
 넣어 둔 값은 auto_applied 표에 적어 두었다가, 규칙이 빠지면(캘린더에서 약속을 지우는 등)
@@ -16,7 +16,8 @@ MEET_CAT = "모임"
 # 요일(월=0) → [(블록, 이름)]. 목요일에 다른 약속이 있으면 지영 약속은 그 주 토요일로 간다.
 FIXED = {6: [("B6", "주식모임")]}
 JIYOUNG = [("B5", "지영"), ("B6", "지영")]
-WORK_LABELS = {"B2", "B3", "B4"}   # 평일 회사 업무 블록은 코어 자동 지정에서 뺀다
+WORK_LABELS = {"B2", "B3", "B4"}
+B1_POMOS = ["글쓰기", "이미지", "주식", "주식"]   # B1 포모별 고정 할일(2026-12-06)   # 평일 회사 업무 블록은 코어 자동 지정에서 뺀다
 
 _DDL = """
 CREATE TABLE IF NOT EXISTS auto_applied (
@@ -164,7 +165,23 @@ def run(days: int = WINDOW) -> list[str]:
                 conn.execute("UPDATE auto_applied SET name = ?, plan_line = ?, updated_at = ? "
                              "WHERE block_id = ?", (w["name"], w["plan_line"], now, b["id"]))
                 changed.add(key[0])
-        # 3) 할 일이 정해진 블록은 구분을 코어로(구분이 비었거나 '기타'일 때만)
+        # 3) B1 고정 포모: 글쓰기 → 이미지 → 주식 → 주식. 구분은 코어, 빈 칸에만 고정 할일로 넣는다
+        if core_id:
+            for b in conn.execute(
+                "SELECT id, date, category_id FROM blocks WHERE block_label = 'B1' "
+                "AND date >= ? AND date <= ?", (today.isoformat(), end.isoformat())).fetchall():
+                if b["category_id"] in (None, etc_id):
+                    conn.execute("UPDATE blocks SET category_id = ?, updated_at = ? WHERE id = ?",
+                                 (core_id, now, b["id"]))
+                    changed.add(b["date"])
+                slots = conn.execute("SELECT id, do_text FROM slots WHERE block_id = ? "
+                                     "ORDER BY slot_index", (b["id"],)).fetchall()
+                for s_row, text in zip(slots, B1_POMOS):
+                    if not (s_row["do_text"] or "").strip():
+                        conn.execute("UPDATE slots SET do_text = ?, is_routine = 1, updated_at = ? "
+                                     "WHERE id = ?", (text, now, s_row["id"]))
+                        changed.add(b["date"])
+        # 4) 할 일이 정해진 블록은 구분을 코어로(구분이 비었거나 '기타'일 때만)
         if core_id:
             rows = conn.execute(
                 "SELECT b.id, b.date, b.block_label FROM blocks b "

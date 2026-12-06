@@ -51,3 +51,18 @@ def test_모임_블록은_계획_캘린더에_올리지_않는다():
         c.execute("UPDATE blocks SET name='공부' WHERE date=? AND block_label='B1'", (d,))
         out = build_events(c, d)
     assert "B5" not in out and "B6" not in out and "B1" in out
+
+
+def test_B1은_코어이고_포모마다_고정_할일이_들어간다(monkeypatch):
+    from datetime import datetime, timedelta
+    from app.db import get_conn
+    from app.common import KST
+    monkeypatch.setattr(auto_rules.gcal, "events_for_range", lambda s, e: {})
+    auto_rules.run(days=1)
+    d = datetime.now(KST).date().isoformat()
+    with get_conn() as c:
+        b = c.execute("SELECT b.id, k.name FROM blocks b LEFT JOIN categories k ON k.id = b.category_id "
+                      "WHERE b.date = ? AND b.block_label = 'B1'", (d,)).fetchone()
+        texts = [r[0] for r in c.execute("SELECT do_text FROM slots WHERE block_id = ? ORDER BY slot_index", (b["id"],))]
+    assert b["name"] == "코어"
+    assert texts == ["글쓰기", "이미지", "주식", "주식"]
