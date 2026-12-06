@@ -114,7 +114,8 @@ def build_events(conn, date_str: str) -> dict[str, dict] | None:
         plan = (b["plan_text"] or "").strip()
         lines = [_slot_line(s) for s in slots.get(b["id"], [])
                  if (s["do_text"] or "").strip() or (s["did_text"] or "").strip()]
-        if not (name or plan or lines):
+        # 클로징 고정 할일만 있는 블록(평일 업무 블록 등)은 올리지 않는다(2026-12-06)
+        if not (name or plan or any("클로징:" not in ln for ln in lines)):
             continue
         # 제목은 블록 이름 → 계획 첫 줄 → 첫 칸 할 일 순으로 고른다(앞의 '✓ 07:30 ' 8글자는 뗀다).
         title = name or (plan.splitlines()[0] if plan else lines[0][8:])

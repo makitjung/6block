@@ -1,4 +1,4 @@
-# 6블록 자동 규칙: 고정 모임, 구글캘린더 모임 반영, B1 고정 포모, 할 일 있는 블록 코어 지정
+# 6블록 자동 규칙: 고정 모임, 구글캘린더 모임 반영, B1 고정 포모, 클로징 고정 할일, 일요일 점검, 코어 지정
 """앞으로 WINDOW 일 동안의 블록에 규칙을 맞춘다. 10분마다(그리고 수동 실행 때) 돈다.
 
 넣어 둔 값은 auto_applied 표에 적어 두었다가, 규칙이 빠지면(캘린더에서 약속을 지우는 등)
@@ -16,8 +16,21 @@ MEET_CAT = "모임"
 # 요일(월=0) → [(블록, 이름)]. 목요일에 다른 약속이 있으면 지영 약속은 그 주 토요일로 간다.
 FIXED = {6: [("B6", "주식모임")]}
 JIYOUNG = [("B5", "지영"), ("B6", "지영")]
-WORK_LABELS = {"B2", "B3", "B4"}
-B1_POMOS = ["글쓰기", "이미지", "주식", "주식"]   # B1 포모별 고정 할일(2026-12-06)   # 평일 회사 업무 블록은 코어 자동 지정에서 뺀다
+WORK_LABELS = {"B2", "B3", "B4"}   # 평일 회사 업무 블록은 코어 자동 지정에서 뺀다
+B1_POMOS = ["글쓰기", "이미지", "주식", "주식"]   # B1 포모별 고정 할일(2026-12-06)
+# 블록 마지막 칸(클로징) 고정 할일(2026-12-06). 빈 칸에만 넣고, 모임 블록과 일요일 B2(점검)는 뺀다
+NIGHT = "클로징: 머릿속 비우기 → 내일 Today 3개 꽂기 → 하루평가"
+CLOSE_WEEKDAY = {"B2": "클로징: 산책 생각거리 고르기 → 정리 → 잡일",
+                 "B3": "클로징: 정리 → 잡일",
+                 "B4": "클로징: Inbox 정리 → 일정 점검 → 잡일",
+                 "B5": "클로징: 결과 한 줄 → 정리", "B6": NIGHT}
+CLOSE_WEEKEND = {"B2": "클로징: 결과 한 줄 → 정리 → 잡일", "B3": "클로징: 결과 한 줄 → 정리 → 잡일",
+                 "B4": "클로징: 결과 한 줄 → 정리 → 잡일", "B5": "클로징: 결과 한 줄 → 정리", "B6": NIGHT}
+OLD_NIGHT = {"하루 점검·내일 계획·하루평가"}   # 예전에 손으로 넣은 B6 마지막 칸 문구는 새 문구로 바꾼다
+# 일요일 B2: 앞 2포모는 주간 점검. 시험(EXAM_END)까지 뒤 2포모는 전기기사, 그 뒤로는 독서
+SUN_REVIEW = "주간 점검"
+SUN_READ = "독서"
+EXAM_END = "2027-02-28"
 
 _DDL = """
 CREATE TABLE IF NOT EXISTS auto_applied (
@@ -181,6 +194,32 @@ def run(days: int = WINDOW) -> list[str]:
                         conn.execute("UPDATE slots SET do_text = ?, is_routine = 1, updated_at = ? "
                                      "WHERE id = ?", (text, now, s_row["id"]))
                         changed.add(b["date"])
+        # 3-1) 일요일 B2 주간 점검 + 클로징 고정 할일(빈 칸에만)
+        def _fill(slot_id, text):
+            conn.execute("UPDATE slots SET do_text = ?, is_routine = 1, updated_at = ? WHERE id = ?",
+                         (text, now, slot_id))
+        for b in conn.execute(
+            "SELECT id, date, block_label, category_id FROM blocks WHERE date >= ? AND date <= ? "
+            "AND block_label IN ('B2','B3','B4','B5','B6')",
+            (today.isoformat(), end.isoformat())).fetchall():
+            if meet_id and b["category_id"] == meet_id:
+                continue
+            wd = date.fromisoformat(b["date"]).weekday()
+            slots = conn.execute("SELECT id, do_text FROM slots WHERE block_id = ? ORDER BY slot_index",
+                                 (b["id"],)).fetchall()
+            if not slots:
+                continue
+            if wd == 6 and b["block_label"] == "B2":
+                plan = [SUN_REVIEW, SUN_REVIEW] + ([] if b["date"] <= EXAM_END else [SUN_READ, SUN_READ])
+                for s_row, text in zip(slots, plan):
+                    if not (s_row["do_text"] or "").strip():
+                        _fill(s_row["id"], text); changed.add(b["date"])
+                continue
+            text = (CLOSE_WEEKDAY if wd < 5 else CLOSE_WEEKEND).get(b["block_label"])
+            last = slots[-1]
+            cur = (last["do_text"] or "").strip()
+            if text and (not cur or cur in OLD_NIGHT and text == NIGHT):
+                _fill(last["id"], text); changed.add(b["date"])
         # 4) 할 일이 정해진 블록은 구분을 코어로(구분이 비었거나 '기타'일 때만)
         if core_id:
             rows = conn.execute(
