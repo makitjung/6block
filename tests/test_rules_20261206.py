@@ -35,3 +35,19 @@ def test_목요일_저녁_약속은_B5_B6를_다_쓴다(monkeypatch):
         want = auto_rules._desired(c, thu, thu)
     assert want[(thu.isoformat(), "B5")]["name"] == "인성이"
     assert want[(thu.isoformat(), "B6")]["name"] == "인성이"
+
+
+def test_모임_블록은_계획_캘린더에_올리지_않는다():
+    from datetime import date
+    from app.db import get_conn
+    from app.common import ensure_day_skeleton
+    from app.integrations.block_export import build_events
+    d = date(2026, 12, 10).isoformat()
+    with get_conn() as c:
+        ensure_day_skeleton(c, d)
+        meet = c.execute("SELECT id FROM categories WHERE name IN ('모임','약속') LIMIT 1").fetchone()["id"]
+        c.execute("UPDATE categories SET name='모임' WHERE id=?", (meet,))
+        c.execute("UPDATE blocks SET name='지영', category_id=? WHERE date=? AND block_label IN ('B5','B6')", (meet, d))
+        c.execute("UPDATE blocks SET name='공부' WHERE date=? AND block_label='B1'", (d,))
+        out = build_events(c, d)
+    assert "B5" not in out and "B6" not in out and "B1" in out

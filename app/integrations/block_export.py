@@ -102,7 +102,13 @@ def build_events(conn, date_str: str) -> dict[str, dict] | None:
     ):
         slots.setdefault(s["block_id"], []).append(s)
     out = {}
+    # 구분이 '모임'인 블록(지영·주식모임·캘린더 약속)은 계획 캘린더에 올리지 않는다.
+    # 약속은 '모임/여행' 캘린더가 원본이고, 고정 약속(지영)은 6블록에만 보인다(2026-12-06).
+    meet = conn.execute("SELECT id FROM categories WHERE name = '모임'").fetchone()
+    meet_id = meet["id"] if meet else None
     for b in blocks:
+        if meet_id is not None and b["category_id"] == meet_id:
+            continue
         label = b["block_label"]
         name = (b["name"] or "").strip() or themes.get(label, "")
         plan = (b["plan_text"] or "").strip()
