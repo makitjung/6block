@@ -34,12 +34,30 @@ def _warm_caches():
         pass
 
 
+def _auto_rules_loop():
+    """10분마다 자동 규칙(고정 모임·캘린더 모임·코어 구분)을 맞추고 바뀐 날을 캘린더로 보낸다."""
+    import sys
+    import time
+    from app.integrations import auto_rules, block_export
+    if "pytest" in sys.modules:   # 테스트 중에는 실제 캘린더를 읽는 뒤 작업을 돌리지 않는다
+        return
+    time.sleep(20)
+    while True:
+        try:
+            for d in auto_rules.run():
+                block_export.sync_soon(d)
+        except Exception:
+            pass
+        time.sleep(600)
+
+
 @asynccontextmanager
 async def lifespan(_app: FastAPI):
     init_db()
     # 설정 탭 '최근 오류'가 이번 기동 뒤의 500만 세도록 지금 로그 끝을 적어 둔다.
     settings.mark_log_start()
     threading.Thread(target=_warm_caches, daemon=True).start()
+    threading.Thread(target=_auto_rules_loop, daemon=True).start()
     yield
 
 

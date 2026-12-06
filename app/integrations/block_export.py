@@ -60,6 +60,16 @@ def _event_id(calendar: str, date_str: str, label: str) -> str:
     return "b6" + digest[:32]
 
 
+def _slot_line(s) -> str:
+    """칸 한 줄. ✓ 는 직접 체크한 칸만. 한 일이 계획과 다르면 '계획 → 한 일' 로 둘 다 남긴다."""
+    do = " ".join((s["do_text"] or "").split())
+    did = " ".join((s["did_text"] or "").split())
+    text = do or "(계획 없음)"
+    if did and did != do:
+        text = f"{text} → 한 일: {did}"
+    return f"{'✓' if s['done'] else '·'} {s['start_time']} {text}"
+
+
 def _datetime(date_str: str, hhmm: str) -> str:
     """'24:00' 처럼 자정을 넘긴 시각은 다음 날로 넘겨 적는다."""
     h, m = int(hhmm[:2]), int(hhmm[3:5])
@@ -87,7 +97,7 @@ def build_events(conn, date_str: str) -> dict[str, dict] | None:
     }
     slots: dict[int, list] = {}
     for s in conn.execute(
-        "SELECT block_id, start_time, do_text, done FROM slots WHERE date = ? ORDER BY slot_index",
+        "SELECT block_id, start_time, do_text, did_text, done FROM slots WHERE date = ? ORDER BY slot_index",
         (date_str,),
     ):
         slots.setdefault(s["block_id"], []).append(s)
@@ -96,10 +106,8 @@ def build_events(conn, date_str: str) -> dict[str, dict] | None:
         label = b["block_label"]
         name = (b["name"] or "").strip() or themes.get(label, "")
         plan = (b["plan_text"] or "").strip()
-        lines = [
-            f"{'✓' if s['done'] else '·'} {s['start_time']} {' '.join(s['do_text'].split())}"
-            for s in slots.get(b["id"], []) if (s["do_text"] or "").strip()
-        ]
+        lines = [_slot_line(s) for s in slots.get(b["id"], [])
+                 if (s["do_text"] or "").strip() or (s["did_text"] or "").strip()]
         if not (name or plan or lines):
             continue
         # 제목은 블록 이름 → 계획 첫 줄 → 첫 칸 할 일 순으로 고른다(앞의 '✓ 07:30 ' 8글자는 뗀다).
@@ -108,7 +116,7 @@ def build_events(conn, date_str: str) -> dict[str, dict] | None:
         if plan:
             parts.append("계획\n" + plan)
         if lines:
-            parts.append("30분 칸\n" + "\n".join(lines))
+            parts.append("칸\n" + "\n".join(lines))
         parts.append(_MARKER)
         out[label] = {
             "summary": f"{label} {title}"[:200],

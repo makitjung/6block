@@ -79,7 +79,8 @@ def _plan_one_core_block(client):
             "SELECT id FROM slots WHERE block_id = ? ORDER BY slot_index LIMIT 1",
             (b1["id"],),
         ).fetchone()
-        c.execute("UPDATE slots SET do_text = '한 칸만 실행' WHERE id = ?", (s["id"],))
+        # 실행은 직접 체크한 칸만 센다(2026-12-06).
+        c.execute("UPDATE slots SET do_text = '한 칸만 실행', done = 1 WHERE id = ?", (s["id"],))
     return b1["id"]
 
 

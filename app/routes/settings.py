@@ -384,7 +384,7 @@ def _parse_block_times(form) -> tuple[list | None, str]:
             return None, f"{label} 시간 형식이 잘못됨(HH:MM)"
         if hhmm_to_min(s) >= hhmm_to_min(e):
             return None, f"{label}: 시작이 끝보다 빨라야 합니다"
-        if (hhmm_to_min(e) - hhmm_to_min(s)) % 30 != 0:
+        if DAY_BLOCKS[i][1] and (hhmm_to_min(e) - hhmm_to_min(s)) % 30 != 0:
             return None, f"{label}: 블록 길이가 30분 단위여야 합니다(세션 30분 유지)"
         if prev_end is not None and hhmm_to_min(s) < prev_end:
             return None, f"{label}이 앞 블록과 겹칩니다"
@@ -507,6 +507,16 @@ async def settings_blocks_calendar_export():
                             status_code=400)
     result = await _off_loop(block_export.sync_window)
     return JSONResponse({"ok": not result["failed"], **result})
+
+
+@router.post("/settings/auto-rules/run")
+async def settings_auto_rules_run():
+    """자동 규칙(고정 모임·캘린더 모임·코어 구분)을 지금 바로 맞춘다."""
+    from app.integrations import auto_rules
+    changed = await _off_loop(auto_rules.run)
+    for d in changed:
+        block_export.sync_soon(d)
+    return JSONResponse({"ok": True, "changed": changed})
 
 
 @router.post("/settings/category/add")

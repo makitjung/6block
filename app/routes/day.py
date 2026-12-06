@@ -272,9 +272,7 @@ def _day_view(request: Request, date_str: str):
     for b in blocks:
         if b["is_core"] and (b["plan_text"] or "").strip():
             core_planned += 1
-            if any(s["done"] or (s["did_text"] or "").strip()
-                   or (not s["is_routine"] and (s["do_text"] or "").strip())
-                   for s in slots_by_block.get(b["id"], [])):
+            if any(s["done"] for s in slots_by_block.get(b["id"], [])):
                 core_achieved += 1
     day_stats = {
         "done": done_slots, "recorded": recorded_slots, "total": len(slots),
@@ -294,8 +292,8 @@ def _day_view(request: Request, date_str: str):
             for s in slots_by_block.get(b["id"], []):
                 if hhmm_to_min(s["end_time"]) > now_min:
                     continue                        # 아직 오지 않은 슬롯
-                if s["done"] or (s["did_text"] or "").strip():
-                    continue                        # 이미 기록이 있다
+                if s["done"]:
+                    continue                        # 이미 체크했다(실행은 체크만 센다)
                 catchup.append({
                     "id": s["id"], "time": s["start_time"],
                     "block": b["block_label"], "name": name,

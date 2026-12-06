@@ -30,9 +30,10 @@ def test_opening_week_does_not_change_analytics(client):
 
     assert before["start"] == after["start"] == date
     assert before["funnel"] == after["funnel"]
-    assert after["funnel"]["done_slots"] == 1
+    # '한 일'만 적고 체크하지 않은 칸은 기록이지만 실행은 아니다(2026-12-06).
+    assert after["funnel"]["done_slots"] == 0
     assert after["funnel"]["core_slots"] == 24
-    assert after["summary"]["avg_done"] == 100
+    assert after["summary"]["avg_done"] == 0
 
 
 def test_export_defaults_include_actual_only_record(client):

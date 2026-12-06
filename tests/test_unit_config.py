@@ -49,11 +49,17 @@ def test_기본_블록은_시간이_이어지고_겹치지_않는다():
 
 
 def test_기본_설정_슬롯은_30분_연속이고_인덱스가_순차적이다():
+    """코어 블록은 30분 칸, 점심·저녁 버퍼는 블록 전체가 한 칸(2026-12-06)."""
     slots = slots_for_day()
     assert slots, "기본 설정에서 슬롯이 하나도 안 나온다"
     assert [s[0] for s in slots] == list(range(len(slots)))
+    core = {b[0]: b[1] for b in DAY_BLOCKS}
+    span = {b[0]: (b[2], b[3]) for b in DAY_BLOCKS}
     for idx, label, start, end in slots:
-        assert hhmm_to_min(end) - hhmm_to_min(start) == 30, f"{label} {start}~{end} 가 30분이 아니다"
+        if core[label]:
+            assert hhmm_to_min(end) - hhmm_to_min(start) == 30, f"{label} {start}~{end} 가 30분이 아니다"
+        else:
+            assert (start, end) == span[label], f"버퍼 {label} 가 한 칸이 아니다"
     for prev, cur in zip(slots, slots[1:]):
         assert prev[3] == cur[2], f"{prev[3]} 다음이 {cur[2]} 라 슬롯이 끊긴다"
 

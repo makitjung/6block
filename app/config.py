@@ -92,12 +92,12 @@ DAY_BLOCKS = [
 ]
 
 # 기본 구분 이름(시드용). 색은 아래 CAT_TONE의 톤 키로만 정해지고 --tone-* 변수로 칠한다.
-CATEGORIES = ["코어", "점검", "업무", "약속", "휴식", "기타"]
+CATEGORIES = ["코어", "점검", "업무", "모임", "휴식", "기타"]
 
 # 카테고리 이름 → 색 톤. 코어 파랑, 점검 녹색, 약속 빨강, 업무·휴식·기타 검정.
 CAT_TONE = {
     "코어": "blue", "점검": "green",
-    "약속": "red",
+    "모임": "red", "약속": "red",
     "업무": "black", "휴식": "black", "기타": "black",
 }
 
@@ -174,18 +174,20 @@ def hhmm_to_min(hhmm: str) -> int:
 
 
 def slots_for_day(blocks=None):
-    """하루 30분 단위 슬롯 리스트. (slot_index, block_label, start_time, end_time).
+    """하루 슬롯 리스트. (slot_index, block_label, start_time, end_time).
 
+    코어 블록은 30분(포모도로) 단위로 나누고, 점심·저녁 같은 버퍼 블록은
+    나누지 않고 한 칸으로 둔다(식사·휴식·운동은 포모도로로 쪼개지 않는다).
     blocks 를 주면(설정에서 시간 편집한 효과적 8블록) 그 시간대로 슬롯을 만든다.
     없으면 기본 DAY_BLOCKS 를 쓴다.
     """
     out = []
     idx = 0
-    for label, _core, start, end in (blocks if blocks is not None else DAY_BLOCKS):
+    for label, core, start, end in (blocks if blocks is not None else DAY_BLOCKS):
         cur = hhmm_to_min(start)
         end_min = hhmm_to_min(end)
         while cur < end_min:
-            nxt = cur + 30
+            nxt = cur + 30 if core else end_min
             out.append(
                 (
                     idx,

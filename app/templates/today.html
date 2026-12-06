@@ -216,6 +216,7 @@
                     <div class="slot-do-wrap">
                         {{ wk_link('wts_' ~ s.id, s.wk_todo, false, b.block_label) }}
                         <input type="text" name="do_{{ s.id }}" value="{{ s.do_text or '' }}" placeholder="이 시간에 할 일" aria-label="{{ s.start_time }} 할 일" class="slot-do">
+                        {% if s.did_text and s.did_text.strip() != (s.do_text or '').strip() %}<span class="slot-did-note" title="실제로 한 일">한 일: {{ s.did_text }}</span>{% endif %}
                         {# Things3 할 일을 꽂은 칸의 표시. 누르면 Things3 가 그 할 일을 연다. #}
                         <a class="slot-things" data-things-id="{{ s.things_id or '' }}" href="things:///show?id={{ s.things_id or '' }}" title="Things3 할 일과 연결됨 · 이 칸을 완료하면 Things3에서도 완료됩니다" aria-label="{{ s.start_time }} Things3에서 열기"{% if not s.things_id %} hidden{% endif %}>Things</a>
                     </div>

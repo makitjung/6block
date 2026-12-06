@@ -251,9 +251,18 @@ def _day_has_content(conn, date_str: str) -> bool:
 # 계획(do_text)·한 일(did_text)·완료 체크 중 하나라도 있으면 기록으로 본다. 다만 고정
 # 할일이 채워 넣은 칸은 사람이 적은 것이 아니라, 체크했거나 한 일을 적었을 때만 센다
 # (_day_has_content 와 같은 기준).
-SLOT_EXECUTED = "(s.done = 1 OR TRIM(COALESCE(s.did_text, '')) != '')"
+# 실행(했다)은 사람이 직접 체크한 칸만 센다. '한 일'만 적고 체크하지 않은 칸은 기록은
+# 되지만 실행으로는 세지 않는다(2026-12-06 매킷 결정).
+SLOT_EXECUTED = "(s.done = 1)"
+# 칸 길이(분). 버퍼 블록은 한 칸이 30분보다 길어서, 시간 합계는 칸 수×0.5 가 아니라 이것을 더한다.
+SLOT_MIN_SQL = (
+    "((CAST(substr(s.end_time,1,2) AS INTEGER)*60 + CAST(substr(s.end_time,4,2) AS INTEGER))"
+    " - (CAST(substr(s.start_time,1,2) AS INTEGER)*60 + CAST(substr(s.start_time,4,2) AS INTEGER)))"
+)
+# 기록(내용)은 계획·체크·'한 일' 중 하나라도 있으면이다. 실행(SLOT_EXECUTED)과 달리 '한 일'만 적은 칸도 기록이다.
 SLOT_HAS_CONTENT = (
-    f"((s.is_routine = 0 AND TRIM(COALESCE(s.do_text, '')) != '') OR {SLOT_EXECUTED})"
+    f"((s.is_routine = 0 AND TRIM(COALESCE(s.do_text, '')) != '') OR {SLOT_EXECUTED} "
+    "OR TRIM(COALESCE(s.did_text, '')) != '')"
 )
 
 

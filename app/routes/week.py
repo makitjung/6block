@@ -9,7 +9,9 @@ from app.common import (
     CORE_LABELS,
     KO_WEEKDAYS,
     KST,
+    SLOT_EXECUTED,
     SLOT_HAS_CONTENT,
+    SLOT_MIN_SQL,
     _ai_split,
     _day_has_content,
     _join3,
@@ -188,13 +190,15 @@ def _week_view(request: Request, monday: date):
         # 그리고 categories 는 LEFT JOIN 이다. INNER JOIN 이던 시절에는 구분을 안 고른
         # 슬롯이 통째로 빠져, 코어 블록에 하루를 다 쓰고도 '기록된 시간'이 0 이었다.
         # 이제 구분이 없는 시간은 '미지정' 한 줄로 모아 보여 준다.
-        week_total_hours = conn.execute(f"SELECT COUNT(*) FROM slots WHERE date IN ({placeholders})",
-                                        dates).fetchone()[0] * 0.5
+        week_total_hours = round((conn.execute(
+            f"SELECT SUM({SLOT_MIN_SQL}) FROM slots s WHERE date IN ({placeholders})",
+            dates).fetchone()[0] or 0) / 60, 1)
         cat_summary = conn.execute(
             f"""
             SELECT COALESCE(c.name, '미지정') AS name,
                    COALESCE(c.tone, 'gray') AS tone,
-                   COUNT(s.id) AS slot_count
+                   COUNT(s.id) AS slot_count,
+                   SUM({SLOT_MIN_SQL}) AS mins
             FROM slots s
             JOIN blocks b ON b.id = s.block_id
             LEFT JOIN categories c ON c.id = COALESCE(s.category_id, b.category_id)
@@ -224,7 +228,7 @@ def _week_view(request: Request, monday: date):
             SELECT COUNT(*) FROM blocks b
             WHERE b.date IN ({placeholders}) AND b.is_core = 1
               AND TRIM(COALESCE(b.plan_text, '')) != ''
-              AND EXISTS (SELECT 1 FROM slots s WHERE s.block_id = b.id AND {SLOT_HAS_CONTENT})
+              AND EXISTS (SELECT 1 FROM slots s WHERE s.block_id = b.id AND {SLOT_EXECUTED})
             """,
             dates,
         ).fetchone()[0]
@@ -301,14 +305,14 @@ def _week_view(request: Request, monday: date):
     achieve_pct = round(achieved / plan_total * 100) if plan_total else 0
     used_core_total = WEEK_CORE_BLOCKS
 
-    total_slots = sum(r["slot_count"] for r in cat_summary)
+    total_mins = sum(r["mins"] or 0 for r in cat_summary)
     cat_summary_pct = [
         {
             "name": r["name"],
             "tone": r["tone"],
             "slot_count": r["slot_count"],
-            "hours": r["slot_count"] * 0.5,
-            "pct": round(r["slot_count"] / total_slots * 100, 1) if total_slots else 0,
+            "hours": round((r["mins"] or 0) / 60, 1),
+            "pct": round((r["mins"] or 0) / total_mins * 100, 1) if total_mins else 0,
         }
         for r in cat_summary
     ]

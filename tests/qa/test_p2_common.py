@@ -568,7 +568,7 @@ class TestEnsureDaySkeleton:
         assert _skeleton_matches_config(conn, date_str) is True
         assert conn.execute(
             "SELECT COUNT(*) FROM slots WHERE date = ?", (date_str,)
-        ).fetchone()[0] == 31
+        ).fetchone()[0] == 26   # 코어 24칸 + 점심·저녁 버퍼 1칸씩
 
     def test_preserves_content_on_config_mismatch(self, conn):
         """설정 불일치지만 내용이 있으면 유지"""

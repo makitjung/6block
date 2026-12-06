@@ -30,7 +30,7 @@ def test_오늘_화면이_하루_골격을_만든다(client):
     slots = _rows("SELECT * FROM slots WHERE date = ? ORDER BY slot_index", (TODAY,))
     assert len(blocks) == 8
     assert [b["block_label"] for b in blocks][:2] == ["B1", "B2"]
-    assert len(slots) == 31, f"기본 시간표의 30분 슬롯 개수가 달라졌다: {len(slots)}"
+    assert len(slots) == 26, f"기본 시간표의 슬롯 개수가 달라졌다(코어 24 + 버퍼 2): {len(slots)}"
     assert [s["slot_index"] for s in slots] == list(range(len(slots)))
 
 

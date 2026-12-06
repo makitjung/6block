@@ -9,6 +9,7 @@ from app.common import (
     KST,
     SLOT_EXECUTED,
     SLOT_HAS_CONTENT,
+    SLOT_MIN_SQL,
     _ko_weekday,
     _like_pattern,
     _off_loop,
@@ -203,7 +204,8 @@ def _analytics_data(rng: str) -> dict:
         # LEFT JOIN 으로 '미지정' 한 줄에 모은다(두 화면의 총 시간이 갈리지 않게).
         cat_rows = conn.execute(
             "SELECT COALESCE(c.name, '미지정') AS name, "
-            "       COALESCE(c.tone, 'gray') AS tone, COUNT(s.id) AS cnt "
+            "       COALESCE(c.tone, 'gray') AS tone, COUNT(s.id) AS cnt, "
+            f"       SUM({SLOT_MIN_SQL}) AS mins "
             "FROM slots s JOIN blocks b ON b.id = s.block_id "
             "LEFT JOIN categories c ON c.id = COALESCE(s.category_id, b.category_id) "
             f"WHERE s.date >= ? AND s.date <= ? AND {SLOT_HAS_CONTENT} "
@@ -230,7 +232,7 @@ def _analytics_data(rng: str) -> dict:
         ).fetchall()
         pd_rows = conn.execute(
             "SELECT b.date, COUNT(*) AS planned, "
-            f"SUM(CASE WHEN EXISTS(SELECT 1 FROM slots s WHERE s.block_id = b.id AND {SLOT_HAS_CONTENT}) "
+            f"SUM(CASE WHEN EXISTS(SELECT 1 FROM slots s WHERE s.block_id = b.id AND {SLOT_EXECUTED}) "
             "    THEN 1 ELSE 0 END) AS achieved "
             "FROM blocks b WHERE b.is_core = 1 AND TRIM(COALESCE(b.plan_text, '')) != '' "
             "  AND b.date >= ? AND b.date <= ? GROUP BY b.date ORDER BY b.date",
@@ -239,7 +241,7 @@ def _analytics_data(rng: str) -> dict:
         # 블록별(B1~B6) 계획 대비 실행: 어느 시간대를 반복적으로 흘려보내는지 본다.
         block_pd_rows = conn.execute(
             "SELECT b.block_label AS lbl, MIN(b.block_order) AS ord, COUNT(*) AS planned, "
-            f"SUM(CASE WHEN EXISTS(SELECT 1 FROM slots s WHERE s.block_id = b.id AND {SLOT_HAS_CONTENT}) "
+            f"SUM(CASE WHEN EXISTS(SELECT 1 FROM slots s WHERE s.block_id = b.id AND {SLOT_EXECUTED}) "
             "    THEN 1 ELSE 0 END) AS achieved "
             "FROM blocks b WHERE b.is_core = 1 AND TRIM(COALESCE(b.plan_text, '')) != '' "
             "  AND b.date >= ? AND b.date <= ? GROUP BY b.block_label ORDER BY ord",
@@ -256,10 +258,10 @@ def _analytics_data(rng: str) -> dict:
             )
         }
         funnel = _exec_funnel(conn, start, today_s)
-    cat_total = sum(r["cnt"] for r in cat_rows)
+    cat_total = sum(r["mins"] or 0 for r in cat_rows)
     cats = [
-        {"name": r["name"], "tone": r["tone"], "hours": r["cnt"] * 0.5,
-         "pct": round(r["cnt"] / cat_total * 100) if cat_total else 0}
+        {"name": r["name"], "tone": r["tone"], "hours": round((r["mins"] or 0) / 60, 1),
+         "pct": round((r["mins"] or 0) / cat_total * 100) if cat_total else 0}
         for r in cat_rows
     ]
     days_data = [
