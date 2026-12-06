@@ -69,8 +69,13 @@ def _desired(conn, start: date, end: date) -> dict[tuple[str, str], dict]:
             es = _min(ev["start"])
             ee = _min(ev["end"]) if ev["end"] and _min(ev["end"]) > es else es + 60
             line = f"[모임] {ev['start']}~{ev['end'] or ''} {ev['title']}".strip()
+            hit = {b["block_label"] for b in blocks
+                   if es < _min(b["end_time"]) and ee > _min(b["start_time"])}
+            # 목요일 저녁 약속은 B5·B6 를 다 쓴다(2026-12-06 매킷 결정)
+            if date.fromisoformat(ds).weekday() == 3 and hit & {"B5", "B6"}:
+                hit |= {"B5", "B6"}
             for b in blocks:
-                if es < _min(b["end_time"]) and ee > _min(b["start_time"]):
+                if b["block_label"] in hit:
                     cur = want.get((ds, b["block_label"]))
                     if cur and cur.get("plan_line"):   # 한 블록에 약속이 둘이면 줄을 잇는다
                         cur = {"name": cur["name"] + " · " + ev["title"],
