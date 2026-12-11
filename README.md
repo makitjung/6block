@@ -139,15 +139,15 @@ cp .env.example .env          # 이후 GCAL_ICAL_URL 입력(선택)
 
 ### 상시 구동 (launchd)
 
-Mac mini에서는 `~/Library/LaunchAgents/io.6block.uvicorn.plist`(`KeepAlive`)로 항상 떠 있습니다.
+Mac mini에서는 `~/Library/LaunchAgents/com.makit.6block.uvicorn.plist`(`KeepAlive`)로 항상 떠 있습니다.
 
 ```bash
 # 재시작 (코드 반영)
-launchctl kickstart -k "gui/$(id -u)/io.6block.uvicorn"
+launchctl kickstart -k "gui/$(id -u)/com.makit.6block.uvicorn"
 
 # 등록 / 해제
-launchctl bootstrap "gui/$(id -u)" ~/Library/LaunchAgents/io.6block.uvicorn.plist
-launchctl bootout   "gui/$(id -u)/io.6block.uvicorn"
+launchctl bootstrap "gui/$(id -u)" ~/Library/LaunchAgents/com.makit.6block.uvicorn.plist
+launchctl bootout   "gui/$(id -u)/com.makit.6block.uvicorn"
 
 # 로그
 tail -f ~/6block-data/uvicorn.err.log
@@ -170,7 +170,7 @@ tail -f ~/6block-data/uvicorn.err.log
 ### 백업
 
 ```bash
-# 백업 (launchd io.6block.backup 로도 매일 자동 실행)
+# 백업 (launchd com.makit.6block.backup 로도 매일 자동 실행)
 .venv/bin/python scripts/backup.py
 # 덤프 위치: ~/6block-data/backups/blocks-YYYYMMDD.sql
 #          ~/Library/CloudStorage/OneDrive-개인/0.개발&전산/AI_data/6block/backups/blocks-YYYYMMDD.sql
@@ -270,7 +270,7 @@ sqlite3 "$restored_db" 'PRAGMA quick_check; PRAGMA foreign_key_check;'
 ```
 
 ```bash
-launchctl bootout gui/$(id -u)/io.6block.uvicorn
+launchctl bootout gui/$(id -u)/com.makit.6block.uvicorn
 previous_db=$(mktemp -d "$HOME/6block-data/before-restore.XXXXXX")
 for file in blocks.db blocks.db-wal blocks.db-shm; do
     if test -f "$HOME/6block-data/$file"; then
@@ -278,7 +278,7 @@ for file in blocks.db blocks.db-wal blocks.db-shm; do
     fi
 done
 mv "$restored_db" "$HOME/6block-data/blocks.db"
-launchctl bootstrap gui/$(id -u) ~/Library/LaunchAgents/io.6block.uvicorn.plist
+launchctl bootstrap gui/$(id -u) ~/Library/LaunchAgents/com.makit.6block.uvicorn.plist
 ```
 
 재시작한 뒤 화면과 최근 기록을 확인합니다. 복원 전 데이터는 `before-restore.*` 폴더에 보관됩니다.

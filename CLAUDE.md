@@ -7,10 +7,10 @@
 - 자세한 기능·주의사항은 README.md 가 원본이다. 모든 시각은 KST 고정.
 
 ## 실행·재시작
-- 서버: launchd `io.6block.uvicorn` (KeepAlive, --reload 없음), 127.0.0.1:8000
-- 백업: launchd `io.6block.backup` 매일 23:00 (`scripts/backup.py`)
+- 서버: launchd `com.makit.6block.uvicorn` (KeepAlive, --reload 없음), 127.0.0.1:8000
+- 백업: launchd `com.makit.6block.backup` 매일 23:00 (`scripts/backup.py`)
 - plist 원본은 `launchd/`, 설치는 `./install_launchd.sh` (__PROJECT_DIR__/__HOME__ 치환)
-- 재시작: `launchctl kickstart -k gui/$(id -u)/io.6block.uvicorn`
+- 재시작: `launchctl kickstart -k gui/$(id -u)/com.makit.6block.uvicorn`
 - 파이썬 코드(app/*.py) 변경은 재시작해야 반영된다. app/static·app/templates 는 새로고침으로 반영.
 - 상태 확인: `curl -s 127.0.0.1:8000/api/health`, 로그 `~/6block-data/uvicorn.err.log`
 - 개발 실행: `.venv/bin/uvicorn app.main:app --reload --port 8000` (운영 서버와 포트가 겹치니 시험용은 다른 포트)

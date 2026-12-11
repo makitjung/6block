@@ -1,5 +1,5 @@
 # SQLite DB를 .sql 덤프로 백업하고, 오래된 덤프와 불어난 로그를 정리하는 일별 스크립트
-# (launchd io.6block.backup 이 매일 23시에 실행)
+# (launchd com.makit.6block.backup 이 매일 23시에 실행)
 import fcntl
 import os
 import re

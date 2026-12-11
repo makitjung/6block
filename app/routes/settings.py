@@ -1095,7 +1095,7 @@ async def settings_env_save(request: Request):
 
 # -- 서버 재시작 (launchd) --------------------------------------------------
 
-# 이 앱은 launchd 서비스(io.6block.uvicorn, KeepAlive)로 상시 구동된다. 설정의 재시작
+# 이 앱은 launchd 서비스(com.makit.6block.uvicorn, KeepAlive)로 상시 구동된다. 설정의 재시작
 # 버튼이 이 엔드포인트를 부르면 응답을 먼저 돌려준 뒤 약 1초 뒤 자기 자신에게 SIGTERM을
 # 보낸다. 정상 종료(SIGKILL 아님)라 SQLite 연결·WAL이 깨끗이 닫히고, launchd가 KeepAlive로
 # 새 프로세스를 띄워 코드·.env 변경을 반영한다.

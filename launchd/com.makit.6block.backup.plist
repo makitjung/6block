@@ -3,7 +3,7 @@
 <plist version="1.0">
 <dict>
     <key>Label</key>
-    <string>io.6block.backup</string>
+    <string>com.makit.6block.backup</string>
 
     <key>WorkingDirectory</key>
     <string>__PROJECT_DIR__</string>

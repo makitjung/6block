@@ -411,7 +411,7 @@ QA 에이전트와 적대적 검증자를 연달아 속여 없는 High 결함을
 운영 서버 반영은 하지 않았다. 반영하려면 재시작이 필요하다.
 
 ```bash
-launchctl kickstart -k gui/$(id -u)/io.6block.uvicorn
+launchctl kickstart -k gui/$(id -u)/com.makit.6block.uvicorn
 ```
 
 서비스워커를 바꿨으므로, 폰에 설치된 앱은 한 번 열었다 닫으면 새 워커가 올라오며 옛 캐시가
