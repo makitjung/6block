@@ -10,7 +10,7 @@
 
     <key>ProgramArguments</key>
     <array>
-        <string>__PROJECT_DIR__/.venv/bin/uvicorn</string>
+        <string>__PROJECT_DIR__/launchd/bin/6블록-서버</string>
         <string>app.main:app</string>
         <string>--host</string>
         <string>127.0.0.1</string>

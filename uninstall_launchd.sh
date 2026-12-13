@@ -4,7 +4,7 @@ set -e
 
 PLIST_DST="$HOME/Library/LaunchAgents"
 
-for target in "$PLIST_DST"/io.6block.*.plist; do
+for target in "$PLIST_DST"/com.makit.6block.*.plist; do
     [ -e "$target" ] || continue
     name=$(basename "$target")
     launchctl unload "$target" 2>/dev/null || true

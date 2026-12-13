@@ -10,7 +10,7 @@
 
     <key>ProgramArguments</key>
     <array>
-        <string>__PROJECT_DIR__/.venv/bin/python</string>
+        <string>__PROJECT_DIR__/launchd/bin/6블록-백업</string>
         <string>__PROJECT_DIR__/scripts/backup.py</string>
     </array>
 

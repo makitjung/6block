@@ -9,7 +9,7 @@ PLIST_DST="$HOME/Library/LaunchAgents"
 
 mkdir -p "$PLIST_DST"
 
-for plist in "$PLIST_SRC"/io.6block.*.plist; do
+for plist in "$PLIST_SRC"/com.makit.6block.*.plist; do
     [ -e "$plist" ] || { echo "plist 파일을 찾을 수 없음: $PLIST_SRC"; exit 1; }
     name=$(basename "$plist")
     target="$PLIST_DST/$name"

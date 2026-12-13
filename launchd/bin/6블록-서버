@@ -1,0 +1,4 @@
+#!/bin/bash
+# com.makit.6block.uvicorn 실행기 — 로그인 항목 화면에 '6블록-서버' 으로 보이게 하고 원래 실행 파일로 넘긴다 (apply.py 가 만듦)
+R="$(cd "${0%/*}/../.." && pwd)"
+exec "$R/.venv/bin/uvicorn" "$@"
