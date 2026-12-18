@@ -1,0 +1,38 @@
+{% extends "base.html" %}
+{% set active = 'sync' %}
+{% block title %}연동 승인함 | 6block{% endblock %}
+{% block content %}
+<section class="hero">
+    <div class="hero-date">
+        <div class="hero-date-main">연동 승인함</div>
+        <div class="hero-date-sub mono">Things·캘린더에서 온 일을 6블록 칸에 놓자는 제안 · 승인하면 다음 회차(5분 안)에 반영</div>
+    </div>
+</section>
+{% if msg %}<p class="card" role="status">{{ msg }}</p>{% endif %}
+{% if not write_on %}<p class="card sy-off">연동 쓰기가 꺼져 있습니다(그림자 모드). 승인해 두면 쓰기를 켠 뒤 반영됩니다.</p>{% endif %}
+
+<section class="card">
+    <h2 class="card-title">기다리는 제안 <span class="card-sub">{{ new|length }}건</span></h2>
+    {% for p in new %}
+    <div class="sy-item">
+        <div class="sy-title">{{ p.title }}</div>
+        <div class="sy-meta">{{ p.kind }} · {{ p.reason }}</div>
+        {% for s in p.slots %}<div class="sy-slot mono">{{ s.slot }} {{ s.start }}–{{ s.end }} · {{ s.text }}</div>{% endfor %}
+        <div class="sy-actions">
+            <form method="post" action="/sync/approve/{{ p.id }}"><button type="submit" class="primary-btn">{{ '승인' if p.kind in exec_kinds else '확인함' }}</button></form>
+            <form method="post" action="/sync/reject/{{ p.id }}"><button type="submit" class="ghost-btn">안 함</button></form>
+        </div>
+    </div>
+    {% else %}
+    <p class="sy-meta">기다리는 제안이 없습니다.</p>
+    {% endfor %}
+</section>
+
+{% if recent %}
+<section class="card">
+    <h2 class="card-title">최근 처리</h2>
+    {% for p in recent %}<div class="sy-meta">{{ p.status }} · {{ p.title }}{% if p.result %} · {{ p.result }}{% endif %}</div>{% endfor %}
+</section>
+{% endif %}
+<link rel="stylesheet" href="/static/sync.css">
+{% endblock %}

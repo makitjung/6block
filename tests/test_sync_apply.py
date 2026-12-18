@@ -1,0 +1,172 @@
+# 연동 실행기(2단계) 시험: 쓰기 잠금, 승인 대기열, 자동 반영·승인 반영·반영 뒤 에코 없음, 승인함 화면
+import json
+
+import pytest
+
+import app.config as cfg
+from app.integrations import sync_apply as sa
+from app.integrations import sync_engine as se
+from tests.test_sync_engine import NOW, day, task
+
+
+class FakeSB:
+    """서버 대신 칸 dict 를 직접 고친다. 서버와 같이 expected_value 가 다르면 409 처럼 멈춘다."""
+
+    def __init__(self, slots):
+        self.slots = {se.slot_key(s): s for s in slots}
+        self.calls = []
+
+    def put_text(self, s, text, expected):
+        cur = self.slots[se.slot_key(s)]
+        if cur["text"] != expected:
+            raise sa.WriteError("edit-conflict")
+        cur["text"] = text
+        if not text:
+            cur["things_id"] = ""
+        self.calls.append(("text", se.slot_key(s), text))
+
+    def pin(self, s, uuid, title):
+        self.slots[se.slot_key(s)]["things_id"] = uuid
+        self.calls.append(("pin", se.slot_key(s), uuid))
+
+
+@pytest.fixture
+def world(monkeypatch, tmp_path):
+    """Things 1건 + 토요일 칸. collect·SixblockWriter 를 가짜로 바꿔 끝에서 끝까지 돌린다."""
+    st = {"things": {"T1": task(n=2)}, "slots": day("2026-12-19")}
+    sb = FakeSB(st["slots"])
+    monkeypatch.setattr(se, "collect", lambda **kw: (st["things"], st["slots"], []))
+    monkeypatch.setattr(sa, "SixblockWriter", lambda base: sb)
+    monkeypatch.setenv(sa.WRITE_ENV, "1")
+    st["sb"], st["db"] = sb, tmp_path / "sync.db"
+    return st
+
+
+def _run(world, th=None):
+    return sa.run_apply(blocks_db="x", things_db="y", sync_db=world["db"], base_url="http://t",
+                        things_writer=th or sa.FakeThings(), now=NOW)
+
+
+def test_write_gate_off_by_default(monkeypatch, tmp_path):
+    monkeypatch.delenv(sa.WRITE_ENV, raising=False)
+    with pytest.raises(SystemExit):
+        sa.run_apply(blocks_db="x", things_db="y", sync_db=tmp_path / "s.db", base_url="http://t", now=NOW)
+    assert se.main(["--apply", "--once", "--things-db", "x"]) == 3
+    assert not (tmp_path / "s.db").exists()
+
+
+def test_enqueue_dedupes_and_marks_stale(tmp_path):
+    c = sa.pending_conn(tmp_path / "sync.db")
+    a = se._act("place_task", "T1", "보고서", approval=True, reason="r", slots=[])
+    b = se._act("place_task", "T2", "나", approval=True, reason="r", slots=[])
+    auto = se._act("adopt", "T3", "다", approval=False, reason="r")
+    assert sa.enqueue(c, [a, b, auto]) == 2
+    assert sa.enqueue(c, [a]) == 0                 # 같은 제안은 다시 안 들어간다
+    st = dict(c.execute("SELECT key, status FROM sync_pending").fetchall())
+    assert st == {"T1": "new", "T2": "stale"}      # 더는 안 나오는 제안은 낡음으로 닫는다
+
+
+def test_full_flow_queue_approve_apply_then_no_echo(world):
+    rep = _run(world)
+    assert rep["queued"] == 1 and rep["auto"] == [] and world["sb"].calls == []   # 승인 전에는 안 쓴다
+    c = sa.pending_conn(world["db"])
+    pid = c.execute("SELECT id FROM sync_pending").fetchone()[0]
+    c.execute("UPDATE sync_pending SET status = 'approved' WHERE id = ?", (pid,))
+    c.commit()
+    rep = _run(world)
+    assert len(rep["approved"]) == 1 and not rep["errors"]
+    pinned = [k for k, s in world["sb"].slots.items() if s["things_id"] == "T1"]
+    assert len(pinned) == 2 and all(k.split("/")[1] in ("B1", "B2") for k in pinned)
+    assert c.execute("SELECT status FROM sync_pending WHERE id = ?", (pid,)).fetchone()[0] == "done"
+    # 반영 뒤 장부가 새 모습을 알고 있으므로 다음 회차에는 할 일이 없다(에코 없음)
+    n = len(world["sb"].calls)
+    rep = _run(world)
+    assert rep["auto"] == [] and rep["queued"] == 0 and len(world["sb"].calls) == n
+
+
+def test_auto_propagation_slot_move_to_things(world):
+    th = sa.FakeThings()
+    # 이미 꽂혀 있는 칸을 장부에 적고(adopt), 사람이 칸을 일요일로 옮긴 상황
+    world["slots"][:] = day("2026-12-19", filled={"B5/1": "보고서"}, things={"B5/1": "T1"})
+    world["sb"].__init__(world["slots"])
+    world["things"]["T1"] = task(btag="B5")
+    rep = _run(world, th)
+    assert rep["auto"] == ["adopt 보고서"]
+    world["slots"][:] = day("2026-12-19") + day("2026-12-20", filled={"B6/2": "보고서"}, things={"B6/2": "T1"})
+    world["sb"].__init__(world["slots"])
+    rep = _run(world, th)
+    assert rep["auto"] == ["things_set_when 보고서"]
+    assert th.calls == [("set_when", "T1", "2026-12-20"), ("set_btag", "T1", "B6")]
+
+
+def test_inbox_task_date_untouched(world):
+    th = sa.FakeThings()
+    world["slots"][:] = day("2026-12-19", filled={"B5/1": "보고서"}, things={"B5/1": "T1"})
+    world["things"]["T1"] = task(btag="B5", inbox=True)
+    _run(world, th)
+    world["slots"][:] = day("2026-12-19") + day("2026-12-20", filled={"B6/2": "보고서"}, things={"B6/2": "T1"})
+    _run(world, th)
+    assert th.calls == [("set_btag", "T1", "B6")]      # Inbox 할 일은 날짜를 넣지 않는다(Todoist 삭제 방지)
+
+
+def test_approved_but_slot_filled_meanwhile_fails_safely(world):
+    _run(world)
+    c = sa.pending_conn(world["db"])
+    c.execute("UPDATE sync_pending SET status = 'approved'")
+    c.commit()
+    act = json.loads(c.execute("SELECT action FROM sync_pending").fetchone()[0])
+    first = act["detail"]["slots"][0]["slot"]
+    world["sb"].slots[first]["text"] = "사람이 적음"          # 승인과 반영 사이에 사람이 칸을 씀
+    rep = _run(world)
+    assert rep["errors"] and c.execute("SELECT status FROM sync_pending").fetchone()[0] == "failed"
+    assert world["sb"].slots[first]["text"] == "사람이 적음"
+
+
+def test_breaker_blocks_auto_actions(world):
+    led = se.Ledger(world["db"])
+    for i in range(4):
+        led.note_action("T1")
+    world["slots"][:] = day("2026-12-19", filled={"B5/1": "보고서"}, things={"B5/1": "T1"})
+    rep = _run(world)
+    assert rep["blocked"] == ["T1"] and rep["auto"] == []
+
+
+def test_cal_todo_creates_things_and_links_event(world, monkeypatch):
+    ev = [{"date": "2026-12-19", "all_day": False, "start": "21:00", "end": "21:30", "title": "할: 세금 신고",
+           "uid": "u1"}]
+    world["things"].clear()
+    monkeypatch.setattr(se, "collect", lambda **kw: (world["things"], world["slots"], ev))
+    th = sa.FakeThings()
+    _run(world, th)
+    c = sa.pending_conn(world["db"])
+    c.execute("UPDATE sync_pending SET status = 'approved' WHERE kind = 'cal_todo'")
+    c.commit()
+    rep = _run(world, th)
+    assert th.calls[0][0] == "add" and not rep["errors"]
+    link = se.Ledger(world["db"]).links()[0]
+    assert link["gcal_event_id"] == "u1@2026-12-19" and link["things_uuid"].startswith("FAKE")
+
+
+# ---------------------------------------------------------------- 승인함 화면
+def _seed_pending():
+    c = sa.pending_conn(cfg.DB_PATH.parent / "sync.db")
+    c.execute("DELETE FROM sync_pending")
+    c.commit()
+    sa.enqueue(c, [se._act("place_task", "T1", "보고서", approval=True, reason="2칸 필요",
+                           slots=[{"slot": "2026-12-19/B1/1", "start": "07:30", "end": "08:00", "text": "보고서"}])])
+    pid = c.execute("SELECT id FROM sync_pending").fetchone()[0]
+    c.close()
+    return pid
+
+
+def test_sync_page_and_approve(client):
+    pid = _seed_pending()
+    r = client.get("/sync")
+    assert r.status_code == 200 and "보고서" in r.text and "2026-12-19/B1/1" in r.text
+    assert "쓰기가 꺼져" in r.text
+    r = client.post(f"/sync/approve/{pid}", follow_redirects=False)
+    assert r.status_code == 303
+    r = client.post(f"/sync/reject/{pid}", follow_redirects=False)     # 이미 승인한 것은 못 바꾼다
+    assert "이미" in r.headers["location"] or "%EC%9D%B4%EB%AF%B8" in r.headers["location"]
+    c = sa.pending_conn(cfg.DB_PATH.parent / "sync.db")
+    assert c.execute("SELECT status FROM sync_pending WHERE id = ?", (pid,)).fetchone()[0] == "approved"
