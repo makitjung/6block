@@ -2641,3 +2641,25 @@ main.main-week, main.main-plan { max-width: 1640px; }
 @media (max-width: 640px) and (orientation: portrait) {
     .week-grid { grid-auto-columns: 88%; }
 }
+
+/* 장기(폰): 간트 대신 영역별 목록. 막대는 이 화면 기간의 시간축 위 위치, 빨간 선은 오늘 */
+.plan-mlist, .pm-toggle { display: none; }
+@media (max-width: 640px) {
+    .plan-mlist { display: flex; flex-direction: column; gap: 10px; }
+    .pm-toggle { display: block; width: 100%; min-height: 44px; margin: 10px 0; }
+    html:not(.pm-gantt) .plan-workspace { display: none; }
+    html.pm-gantt .plan-mlist { display: none; }
+    .pm-area { padding: 0; overflow: hidden; }
+    .pm-head { display: flex; align-items: center; gap: 8px; min-height: 48px; padding: 0 14px; font-weight: 700; cursor: pointer; }
+    .pm-count { margin-left: auto; font-size: 12px; font-weight: 500; color: var(--text-muted); }
+    .pm-item { display: flex; flex-direction: column; gap: 6px; padding: 10px 14px; border-top: 1px solid var(--border); }
+    .pm-item.is-past { opacity: .6; }
+    .pm-top { display: flex; justify-content: space-between; gap: 10px; font-size: 14px; }
+    .pm-title { min-width: 0; font-weight: 600; }
+    .pm-range { flex: 0 0 auto; font-size: 12px; color: var(--text-muted); }
+    .pm-track { position: relative; height: 8px; border-radius: 4px; background: var(--surface-3); }
+    .pm-bar { position: absolute; top: 0; bottom: 0; border-radius: 4px; overflow: hidden;
+        background: color-mix(in srgb, var(--gt-tone) 30%, transparent); }
+    .pm-fill { display: block; height: 100%; background: var(--gt-tone); }
+    .pm-today { position: absolute; top: -3px; bottom: -3px; width: 2px; background: var(--now-line); }
+}

@@ -6130,3 +6130,23 @@
     if (grid.scrollWidth > grid.clientWidth + 4) go(t >= 0 ? t : 0, false);
     mark();
 })();
+
+// 장기(폰): 목록 ↔ 간트 전환. 고른 쪽을 기억한다.
+(() => {
+    const btn = document.querySelector('.pm-toggle');
+    if (!btn) return;
+    const root = document.documentElement;
+    const set = (on) => {
+        root.classList.toggle('pm-gantt', on);
+        btn.textContent = on ? '목록으로 보기' : '간트로 보기';
+        btn.setAttribute('aria-pressed', String(on));
+    };
+    let on = false;
+    try { on = localStorage.getItem('planMobileGantt') === '1'; } catch (e) {}
+    set(on);
+    btn.addEventListener('click', () => {
+        on = !root.classList.contains('pm-gantt');
+        set(on);
+        try { localStorage.setItem('planMobileGantt', on ? '1' : '0'); } catch (e) {}
+    });
+})();
