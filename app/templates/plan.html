@@ -87,6 +87,28 @@
 <div class="card ctx-empty">표시할 영역이 없습니다. 위의 영역 관리에서 추가하세요.</div>
 
 {% else %}
+{# 폰(640px 이하)에서는 간트 막대 대신 영역별 목록을 먼저 보인다. 막대 위치는 위 기간의 시간축과 같다(빨간 선이 오늘).
+   '간트로 보기'를 누르면 아래 원래 간트(편집 가능)로 바꾼다. #}
+{% set m_bars = gantt | map(attribute='bars') | sum(start=[]) | unique(attribute='id') | rejectattr('hidden') | list %}
+<section class="plan-mlist" aria-label="장기 항목 목록">
+    {% for grp in m_bars | groupby('area_name') %}
+    <details class="card pm-area" open>
+        <summary class="pm-head">{{ grp.grouper }} <span class="pm-count">{{ grp.list | length }}개</span></summary>
+        {% for b in grp.list %}
+        <div class="pm-item{% if b.past %} is-past{% endif %}">
+            <div class="pm-top"><span class="pm-title">{% for t in b.path %}{{ t }} › {% endfor %}{{ b.title }}</span><span class="pm-range mono">{{ b.range_label }}{% if b.progress %} · {{ b.progress }}%{% endif %}</span></div>
+            <div class="pm-track" aria-hidden="true">
+                <span class="pm-bar" style="left: {{ b.left }}%; width: {{ b.width }}%; --gt-tone: var(--tone-{{ b.tone }})"><span class="pm-fill" style="width: {{ b.progress }}%"></span></span>
+                {% if today_pct is not none %}<span class="pm-today" style="left: {{ today_pct }}%"></span>{% endif %}
+            </div>
+        </div>
+        {% endfor %}
+    </details>
+    {% else %}
+    <p class="card ctx-empty">이 기간에 걸친 항목이 없습니다.</p>
+    {% endfor %}
+</section>
+<button type="button" class="ghost-btn pm-toggle" aria-pressed="false">간트로 보기</button>
 <div class="plan-workspace">
 <div class="plan-scroll" tabindex="0" role="region" aria-label="장기 계획 시간표">
     <div class="gantt" data-level="{{ level }}" data-days="{{ span_days }}"

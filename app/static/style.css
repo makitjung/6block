@@ -2558,3 +2558,119 @@ main.main-week, main.main-plan { max-width: 1640px; }
 /* 한 일이 계획과 다를 때 칸 안에 같이 보이는 줄 */
 .slot-do-wrap { flex-wrap: wrap; }
 .slot-did-note { flex-basis: 100%; font-size: 11px; color: var(--success); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+
+/* === 폰·태블릿 개편 (2026-12, mobile-redesign) ===========================
+   폰(640px 이하): 위 탭 대신 아래 탭바, 포모도로는 상단바 안 작은 원.
+   태블릿(641~1180px): 주 메뉴를 왼쪽 세로 레일로. 그보다 넓으면 지금 모양 그대로. */
+.tabbar { display: none; }
+.topbar { padding-top: env(safe-area-inset-top); }
+
+/* 포모도로: 980px 미만에서도 상단바 안 작은 원으로 둔다(전에는 화면 왼쪽 아래에 떠서 내용을 가렸다) */
+@media (max-width: 979px) {
+    .topbar-right .pomo { position: relative; inset: auto; z-index: 1; }
+    .topbar-right .pomo-dial { width: 40px; height: 40px; box-shadow: none; opacity: 1; }
+    .topbar-right .pomo-time { font-size: 11px; }
+    .topbar-right .pomo-phase { font-size: 8px; letter-spacing: .03em; }
+    .topbar-right .pomo-controls { top: calc(100% + 5px); right: 0; bottom: auto; left: auto; width: 176px; }
+    body { padding-bottom: 24px; }
+}
+
+@media (max-width: 640px) {
+    .topnav { display: none; }
+    .tabbar {
+        display: flex; position: fixed; left: 0; right: 0; bottom: 0; z-index: 30;
+        background: var(--surface); border-top: 1px solid var(--border);
+        padding: 0 env(safe-area-inset-right) env(safe-area-inset-bottom) env(safe-area-inset-left);
+    }
+    .tabbar > a, .tabbar-more > summary {
+        flex: 1; display: flex; flex-direction: column; align-items: center; justify-content: center; gap: 2px;
+        min-height: 54px; font-size: 11px; font-weight: 600; color: var(--text-muted); list-style: none; cursor: pointer;
+    }
+    .tabbar-more { flex: 1; display: flex; position: relative; }
+    .tabbar-more > summary::-webkit-details-marker { display: none; }
+    .tabbar svg { width: 22px; height: 22px; fill: none; stroke: currentColor; stroke-width: 2; stroke-linecap: round; stroke-linejoin: round; }
+    .tabbar > a.is-active, .tabbar-more.is-active > summary { color: var(--accent); }
+    .tabbar-sheet {
+        position: absolute; right: 8px; bottom: calc(100% + 8px); min-width: 168px;
+        display: flex; flex-direction: column; padding: 6px;
+        background: var(--surface); border: 1px solid var(--border-strong); border-radius: var(--r-md); box-shadow: var(--sh-3);
+    }
+    .tabbar-sheet a { display: flex; align-items: center; min-height: 44px; padding: 0 14px; border-radius: var(--r-sm); color: var(--text); font-size: 15px; }
+    .tabbar-sheet a:active { background: var(--surface-3); }
+    body { padding-bottom: calc(72px + env(safe-area-inset-bottom)); }
+    /* 입력칸에 쓰는 동안(키보드가 떠 있는 동안)은 탭바를 숨긴다 — app.js 가 kb-open 을 붙인다 */
+    body.kb-open { padding-bottom: 24px; }
+    body.kb-open .tabbar { display: none; }
+    .toast { bottom: calc(80px + env(safe-area-inset-bottom)); }
+}
+
+@media (min-width: 641px) and (max-width: 1180px) {
+    .topnav {
+        position: fixed; left: 0; top: 0; bottom: 0; z-index: 19; width: 84px; box-sizing: border-box;
+        flex-direction: column; justify-content: flex-start; align-items: center; gap: 6px;
+        padding: calc(14px + env(safe-area-inset-top)) 8px 16px calc(8px + env(safe-area-inset-left));
+        border-radius: 0; background: var(--surface); border-right: 1px solid var(--border);
+    }
+    .topnav a { width: 68px; min-height: 52px; padding: 0; display: flex; align-items: center; justify-content: center; border-radius: 14px; font-size: 13px; }
+    .topnav a.is-active { background: var(--accent-soft); box-shadow: none; }
+    body { padding-left: 84px; }
+}
+
+/* 주간: 좁은 세로 화면에서는 7일을 한 줄로 세로로 늘어놓지 않고, 옆으로 밀어 넘기는 칸으로 둔다.
+   아이패드 세로(641~900px)는 3일, 폰은 하루(+다음 날 조금). 블록 행은 subgrid 로 계속 맞춘다. */
+.wk-daychips { display: none; }
+@media (max-width: 900px) and (orientation: portrait) {
+    .week-grid {
+        grid-template-columns: none; grid-auto-flow: column; grid-auto-columns: calc((100% - 16px) / 3);
+        grid-template-rows: auto auto repeat(8, auto);
+        overflow-x: auto; scroll-snap-type: x mandatory; overscroll-behavior-x: contain; scrollbar-width: none;
+    }
+    .week-grid::-webkit-scrollbar { display: none; }
+    .day-col { grid-template-rows: subgrid; grid-row: 1 / -1; scroll-snap-align: start; }
+    .wk-daychips { display: grid; grid-template-columns: repeat(7, minmax(0, 1fr)); gap: 4px; margin: 0 0 10px; }
+    .wk-daychip {
+        display: flex; flex-direction: column; align-items: center; gap: 1px; min-height: 48px; padding: 4px 0;
+        border: 1px solid var(--border); border-radius: var(--r-sm); background: var(--surface);
+        color: var(--text); font-size: 14px; font-weight: 600;
+    }
+    .wk-daychip span { font-size: 10px; color: var(--text-muted); font-weight: 500; }
+    .wk-daychip.is-today { border-color: var(--accent); color: var(--accent); }
+    .wk-daychip.is-on { background: var(--accent); border-color: var(--accent); color: var(--on-accent); }
+    .wk-daychip.is-on span { color: var(--on-accent); }
+}
+@media (max-width: 640px) and (orientation: portrait) {
+    .week-grid { grid-auto-columns: 88%; }
+}
+
+/* 장기(폰): 간트 대신 영역별 목록. 막대는 이 화면 기간의 시간축 위 위치, 빨간 선은 오늘 */
+.plan-mlist, .pm-toggle { display: none; }
+@media (max-width: 640px) {
+    .plan-mlist { display: flex; flex-direction: column; gap: 10px; }
+    .pm-toggle { display: block; width: 100%; min-height: 44px; margin: 10px 0; }
+    html:not(.pm-gantt) .plan-workspace { display: none; }
+    html.pm-gantt .plan-mlist { display: none; }
+    .pm-area { padding: 0; overflow: hidden; }
+    .pm-head { display: flex; align-items: center; gap: 8px; min-height: 48px; padding: 0 14px; font-weight: 700; cursor: pointer; }
+    .pm-count { margin-left: auto; font-size: 12px; font-weight: 500; color: var(--text-muted); }
+    .pm-item { display: flex; flex-direction: column; gap: 6px; padding: 10px 14px; border-top: 1px solid var(--border); }
+    .pm-item.is-past { opacity: .6; }
+    .pm-top { display: flex; justify-content: space-between; gap: 10px; font-size: 14px; }
+    .pm-title { min-width: 0; font-weight: 600; }
+    .pm-range { flex: 0 0 auto; font-size: 12px; color: var(--text-muted); }
+    .pm-track { position: relative; height: 8px; border-radius: 4px; background: var(--surface-3); }
+    .pm-bar { position: absolute; top: 0; bottom: 0; border-radius: 4px; overflow: hidden;
+        background: color-mix(in srgb, var(--gt-tone) 30%, transparent); }
+    .pm-fill { display: block; height: 100%; background: var(--gt-tone); }
+    .pm-today { position: absolute; top: -3px; bottom: -3px; width: 2px; background: var(--now-line); }
+}
+
+/* 분석(폰 390px): KPI 두 칸이 글자 폭 때문에 16px 넘치던 것 */
+@media (max-width: 640px) {
+    .an-kpi { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+    .kpi { min-width: 0; }
+}
+@media (max-width: 640px) { .sg-actions button { min-height: 44px; padding-inline: 16px; } }
+/* 320px 대 작은 폰: 요일 칩 7개가 44px 아래로 줄지 않게, 칩 줄만 옆으로 민다 */
+@media (max-width: 360px) and (orientation: portrait) {
+    .wk-daychips { grid-template-columns: repeat(7, 44px); overflow-x: auto; scrollbar-width: none; }
+}

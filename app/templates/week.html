@@ -127,6 +127,12 @@
 
         {# 날짜 머리 창이 쓰는 종류 이름표. 콤보 묶음과 칩이 같은 순서로 서게 한 곳에 둔다 #}
         {% set tpl_kinds = [('S', '세션시간'), ('T', '고정할일'), ('N', '블록이름'), ('C', '구분')] %}
+        {# 좁은 세로 화면(폰·아이패드 세로)에서는 요일 칸이 옆으로 넘어가므로, 요일을 눌러 그 날로 바로 간다 #}
+        <nav class="wk-daychips" aria-label="요일로 이동">
+            {% for d in dates %}
+            <button type="button" class="wk-daychip{% if d == today %} is-today{% endif %}" data-idx="{{ loop.index0 }}">{{ d | ko_weekday }}<span class="mono">{{ d | short_date }}</span></button>
+            {% endfor %}
+        </nav>
         <div class="week-grid">
             {% for d in dates %}
             <article class="day-col">

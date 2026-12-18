@@ -6088,3 +6088,76 @@
         document.addEventListener('touchstart', unlock, { passive: true });
     });
 })();
+
+// 폰 아래 탭바 보조: 입력칸에 쓰는 동안 탭바를 숨기고(키보드 위로 떠서 칸을 가리지 않게),
+// '더보기' 시트는 바깥을 누르면 닫는다.
+(() => {
+    const phone = window.matchMedia('(max-width: 640px)');
+    const isField = (el) => !!(el && el.matches &&
+        el.matches('input:not([type=checkbox]):not([type=radio]):not([type=button]):not([type=submit]), textarea, select, [contenteditable="true"]'));
+    document.addEventListener('focusin', (e) => {
+        if (phone.matches && isField(e.target)) document.body.classList.add('kb-open');
+    });
+    const sync = () => {
+        document.body.classList.toggle('kb-open', phone.matches && isField(document.activeElement));
+    };
+    document.addEventListener('focusout', () => setTimeout(sync, 60));
+    // 폰 폭을 넘었다 돌아오는 회전·창 크기 변화에도 실제 포커스 기준으로 다시 맞춘다
+    phone.addEventListener('change', sync);
+    document.addEventListener('click', (e) => {
+        const more = document.querySelector('.tabbar-more[open]');
+        if (more && !more.contains(e.target)) more.open = false;
+    });
+})();
+
+// 주간 요일 칩: 옆으로 넘기는 요일 칸(좁은 세로 화면)에서 누른 날로 이동하고, 지금 보이는 날을 칩에 표시한다.
+(() => {
+    const grid = document.querySelector('.week-grid');
+    const chips = [...document.querySelectorAll('.wk-daychip')];
+    if (!grid || !chips.length) return;
+    const cols = [...grid.querySelectorAll(':scope > .day-col')];
+    const go = (i, smooth) => {
+        const c = cols[i];
+        if (c) grid.scrollTo({ left: c.offsetLeft - grid.offsetLeft, behavior: smooth ? 'smooth' : 'auto' });
+    };
+    const mark = () => {
+        const x = grid.scrollLeft + 4;
+        let cur = 0;
+        cols.forEach((c, i) => { if (c.offsetLeft - grid.offsetLeft <= x) cur = i; });
+        chips.forEach((b, i) => {
+            b.classList.toggle('is-on', i === cur);
+            b.setAttribute('aria-pressed', String(i === cur));
+        });
+    };
+    chips.forEach((b) => b.addEventListener('click', () => go(Number(b.dataset.idx), true)));
+    let queued = false;   // 빠르게 밀 때 한 프레임에 한 번만 계산한다
+    grid.addEventListener('scroll', () => {
+        if (queued) return;
+        queued = true;
+        window.requestAnimationFrame(() => { queued = false; mark(); });
+    }, { passive: true });
+    // 처음 열 때는 오늘로 맞춘다(옆으로 넘기는 배치일 때만 실제로 움직인다)
+    const t = chips.findIndex((b) => b.classList.contains('is-today'));
+    if (grid.scrollWidth > grid.clientWidth + 4) go(t >= 0 ? t : 0, false);
+    mark();
+})();
+
+// 장기(폰): 목록 ↔ 간트 전환. 고른 쪽을 기억한다.
+(() => {
+    const btn = document.querySelector('.pm-toggle');
+    if (!btn) return;
+    const root = document.documentElement;
+    const set = (on) => {
+        root.classList.toggle('pm-gantt', on);
+        btn.textContent = on ? '목록으로 보기' : '간트로 보기';
+        btn.setAttribute('aria-pressed', String(on));
+    };
+    let on = false;
+    try { on = localStorage.getItem('planMobileGantt') === '1'; } catch (e) {}
+    set(on);
+    btn.addEventListener('click', () => {
+        on = !root.classList.contains('pm-gantt');
+        set(on);
+        try { localStorage.setItem('planMobileGantt', on ? '1' : '0'); } catch (e) {}
+    });
+})();
