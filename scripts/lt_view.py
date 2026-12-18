@@ -2,13 +2,25 @@
 import json
 import sqlite3
 import sys
+import time
 from datetime import date, timedelta
 from pathlib import Path
 
 DB = Path.home() / "6block-data" / "blocks.db"
 
 
-def load(day: date, db: Path = DB) -> dict:
+def load(day: date, db: Path = DB, tries: int = 3) -> dict:
+    # 서버가 WAL 파일을 막 다시 만드는 순간에는 읽기 전용 열기가 실패할 수 있어 잠깐 쉬고 다시 연다
+    for n in range(tries):
+        try:
+            return _load(day, db)
+        except sqlite3.OperationalError:
+            if n == tries - 1:
+                raise
+            time.sleep(1)
+
+
+def _load(day: date, db: Path) -> dict:
     conn = sqlite3.connect(f"file:{db}?mode=ro", uri=True)
     conn.row_factory = sqlite3.Row
     items = [dict(r) for r in conn.execute(
@@ -27,17 +39,20 @@ def load(day: date, db: Path = DB) -> dict:
     for i in items:
         i["leaf"] = i["id"] not in parents
         i["week_goal"] = goals.get(i["id"])
-    active = [i for i in items if i["start_date"] <= d <= i["end_date"] and i["leaf"]]
+    leaves = [i for i in items if i["leaf"]]
+    active = [i for i in leaves if i["start_date"] <= d <= i["end_date"]]
     return {
         "date": d,
         "week_start": monday.isoformat(),
         # 오늘 걸쳐 있는 가장 아래 항목(실제로 손대는 단위)
         "active": sorted(active, key=lambda i: i["end_date"]),
-        "week_goals": [{"id": k, "title": titles.get(k, "?"), "goal": v} for k, v in goals.items()],
+        # 숨김·가림·꺼진 영역 항목의 목표는 빼고 보인다(titles 에 있는 것만)
+        "week_goals": [{"id": k, "title": titles[k], "goal": v} for k, v in goals.items() if k in titles],
         # 진행 중인데 이번 주 목표 칸이 빈 항목
         "no_goal": [i for i in active if not i["week_goal"]],
-        "starting": sorted([i for i in items if d < i["start_date"] <= soon], key=lambda i: i["start_date"]),
-        "ending": sorted([i for i in active if i["end_date"] <= soon], key=lambda i: i["end_date"]),
+        "starting": sorted([i for i in leaves if d < i["start_date"] <= soon], key=lambda i: i["start_date"]),
+        # 아직 시작 전이어도 14일 안에 끝나는 것은 넣는다
+        "ending": sorted([i for i in leaves if d <= i["end_date"] <= soon], key=lambda i: i["end_date"]),
         # 끝난 지 30일 안인데 진척률이 100이 아닌 것
         "check": [i for i in items if (day - timedelta(days=30)).isoformat() <= i["end_date"] < d
                   and i["progress"] < 100 and i["leaf"]],

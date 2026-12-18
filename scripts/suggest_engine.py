@@ -1,5 +1,6 @@
 # 매일 새벽 캘린더·Things·6블록 장기표·Record·카톡 분석을 모아 Claude 에게 할 일 제안 5~10건을 받아 제안함(suggest.db)에 넣는다
 import json
+import sqlite3
 import subprocess
 import sys
 from datetime import date, datetime
@@ -77,20 +78,36 @@ PROMPT = """너는 매킷의 일정 비서다. 아래 기록들을 보고 앞으
 """
 
 
+def parse_items(out: str) -> list[dict]:
+    # 설명 문장에 [ ] 가 섞여도 되도록, '[' 자리마다 JSON 배열로 읽어 보고 처음 성공한 것을 쓴다
+    dec = json.JSONDecoder()
+    for pos in [p for p, ch in enumerate(out) if ch == "["]:
+        try:
+            val, _ = dec.raw_decode(out[pos:])
+        except ValueError:
+            continue
+        if isinstance(val, list) and val and all(isinstance(i, dict) for i in val):   # 설명 속 빈 [] 는 건너뜀
+            return [i for i in val if isinstance(i.get("title"), str) and i["title"].strip()][:10]
+    raise ValueError("제안 JSON 을 찾지 못함: " + out[:200])
+
+
 def run(day: date, dry: bool = False) -> str:
     m = materials(day)
-    conn = suggest_store.connect(DB)
-    hist = suggest_store.history(conn)
+    hist = []
+    if DB.exists():   # 이력만 읽으므로 읽기 전용으로 연다(--dry 는 DB 를 만들지도 고치지도 않는다)
+        conn = sqlite3.connect(f"file:{DB}?mode=ro", uri=True)
+        conn.row_factory = sqlite3.Row
+        hist = suggest_store.history(conn)
+        conn.close()
     body = "\n\n".join(f"### {k}\n{v}" for k, v in m.items() if v)
     body += "\n\n### 이미 제안한 것(상태)\n" + "\n".join(f"- {h['title']} ({h['status']})" for h in hist)
     prompt = f"오늘: {day.isoformat()}({'월화수목금토일'[day.weekday()]})\n{PROMPT}\n{body}"
     out = sh([CLAUDE, "-p", "--model", "sonnet", "--tools", "", "--strict-mcp-config",
               "--no-session-persistence", "--output-format", "text"], timeout=600, input=prompt)
-    raw = out[out.find("["): out.rfind("]") + 1]
-    items = [i for i in json.loads(raw) if isinstance(i, dict)][:10]
+    items = parse_items(out)
     if dry:
-        conn.close()
         return json.dumps(items, ensure_ascii=False, indent=1) + f"\n(재료 {len(body)}자, 넣지 않음)"
+    conn = suggest_store.connect(DB)
     n = suggest_store.add(conn, day.isoformat(), items)
     conn.close()
     return f"제안 {len(items)}건 중 새로 넣음 {n}건"
@@ -103,4 +120,12 @@ if __name__ == "__main__":
         for k, v in materials(day).items():
             print(f"### {k}\n{v}\n")
     else:
-        print(datetime.now().strftime("%m-%d %H:%M"), run(day, dry="--dry" in sys.argv), flush=True)
+        try:
+            print(datetime.now().strftime("%m-%d %H:%M"), run(day, dry="--dry" in sys.argv), flush=True)
+        except Exception as e:   # 새벽에 조용히 실패하지 않게 운영봇으로 알린다(kakao-digest 와 같은 방식)
+            print(datetime.now().strftime("%m-%d %H:%M"), "실패:", e, flush=True)
+            if "--dry" not in sys.argv:
+                sys.path.insert(0, str(HOME / "dev/_ops/tg"))
+                import tg
+                tg.send("ops", f"[6블록 할 일 제안] 실패\n{str(e)[:300]}\n로그: ~/6block-data/suggest.log")
+            sys.exit(1)
