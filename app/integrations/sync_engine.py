@@ -16,8 +16,9 @@
 6. 쪼개기는 30m·1h·2h 태그로만 한다(체크리스트는 책 목록처럼 작업 조각이 아닌 경우가 있어 쓰지 않는다).
 7. 완료 맞추기는 기존 things_sync.py 하나가 맡는다(이중 처리 방지). 이 엔진은 완료를 다루지 않는다.
 
-1단계는 그림자 모드만 있다. 세 쪽은 모두 읽기 전용으로 열고, 행동은 sync_shadow.log 에 JSON 한 줄씩
-'했을 행동'으로만 남긴다. sync.db 는 이 엔진 전용 파일이라 운영 blocks.db 에는 표를 만들지 않는다.
+그림자 모드(--shadow)는 세 쪽을 모두 읽기 전용으로 열고, 행동은 sync_shadow.log 에 JSON 한 줄씩
+'했을 행동'으로만 남긴다(지난 회차와 같으면 안 씀, 5MB 에서 회전). 마지막 결과는 sync_shadow_latest.json 에
+통째로 두어 gtd_daily·sixblock.py 가 표시에 쓴다. sync.db 는 이 엔진 전용 파일이라 운영 blocks.db 에는 표를 만들지 않는다.
 
   python -m app.integrations.sync_engine --shadow --once [--blocks-db 사본] [--things-db 사본]
          [--sync-db P] [--log P] [--env ~/dev/6block/.env] [--days 14] [--no-cal] [--now ISO]
