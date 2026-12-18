@@ -1,0 +1,266 @@
+# 6블록 연동 엔진(그림자 모드)의 날짜 해석·허용 칸·배치·에코 차단·충돌 우선순위·차단기 시험
+import json
+import sqlite3
+from datetime import datetime
+
+from app.common import KST
+from app.integrations import sync_engine as se
+
+NOW = datetime(2026, 12, 18, 8, 0, tzinfo=KST)   # 금요일 08:00
+TIMES = {"B1": "07:30", "B2": "09:40", "B3": "12:30", "B4": "14:40", "B5": "18:50", "B6": "21:00"}
+
+
+def _m(t):
+    return f"{t // 60:02d}:{t % 60:02d}"
+
+
+def day(ds, filled=None, things=None, done=None):
+    """하루 코어 칸 24개. filled/things/done 는 'B5/1' 같은 키 → 값."""
+    out, idx = [], 0
+    for label, st in TIMES.items():
+        base = se._min(st)
+        for pos in range(1, 5):
+            k = f"{label}/{pos}"
+            out.append({"id": idx + 1000 * int(ds[-2:]), "date": ds, "block_id": 1, "slot_index": idx,
+                        "label": label, "pos": pos, "start": _m(base + 30 * (pos - 1)),
+                        "end": _m(base + 30 * pos), "text": (filled or {}).get(k, ""),
+                        "done": bool((done or {}).get(k)), "routine": False,
+                        "things_id": (things or {}).get(k, "")})
+            idx += 1
+    return out
+
+
+def task(uuid="T1", title="보고서", d="2026-12-19", btag="", n=0, checklist=(), done=False):
+    return {"uuid": uuid, "title": title, "date": d, "deadline": None, "btag": btag, "slots_needed": n,
+            "checklist": list(checklist), "done": done, "gone": False}
+
+
+def kinds(acts):
+    return [a["kind"] for a in acts]
+
+
+# ---------------------------------------------------------------- 날짜 비트
+def test_things_date_bits():
+    assert se.decode_things_date(132827392) == "2026-12-18"
+    assert se.decode_things_date(None) is None and se.decode_things_date(0) is None
+    for s in ("2026-01-01", "2027-02-28", "2026-12-31"):
+        assert se.decode_things_date(se.encode_things_date(s)) == s
+
+
+# ---------------------------------------------------------------- 허용 칸
+def test_allowed_slots_follow_rules():
+    fri = {s["label"] + "/" + str(s["pos"]): se.allowed(s) for s in day("2026-12-18")}
+    assert fri["B1/2"] and not fri["B1/1"] and not fri["B1/3"]
+    assert not any(fri[f"{b}/{p}"] for b in ("B2", "B3", "B4") for p in range(1, 5))
+    assert all(fri[f"{b}/{p}"] for b in ("B5", "B6") for p in range(1, 5))
+    sat = [se.allowed(s) for s in day("2026-12-19")]
+    assert all(sat)
+
+
+def test_free_slots_skip_past_filled_and_appointments():
+    slots = day("2026-12-18", filled={"B5/1": "공부"})
+    ev = [{"date": "2026-12-18", "all_day": False, "start": "21:00", "end": "22:00", "title": "약속"}]
+    keys = [se.slot_key(s) for s in se.free_slots(slots, ev, datetime(2026, 12, 18, 8, 30, tzinfo=KST))]
+    assert "2026-12-18/B1/2" not in keys            # 08:00 시작 칸은 이미 지남
+    assert "2026-12-18/B5/1" not in keys            # 적힌 칸
+    assert "2026-12-18/B6/1" not in keys and "2026-12-18/B6/2" not in keys   # 약속과 겹침
+    assert keys == ["2026-12-18/B5/2", "2026-12-18/B5/3", "2026-12-18/B5/4",
+                    "2026-12-18/B6/3", "2026-12-18/B6/4"]
+
+
+# ---------------------------------------------------------------- 배치 제안
+def test_place_task_needs_approval_and_uses_allowed_slots_only():
+    acts = se.diff([], {"T1": task(d="2026-12-18", n=2)}, day("2026-12-18"), [], NOW)
+    assert kinds(acts) == ["place_task"] and acts[0]["needs_approval"]
+    got = [p["slot"] for p in acts[0]["detail"]["slots"]]
+    assert got == ["2026-12-18/B1/2", "2026-12-18/B5/1"]   # 08:00 시작 칸은 아직 안 지남, B2~B4 는 건너뜀
+    assert [p["text"] for p in acts[0]["detail"]["slots"]] == ["보고서 (1/2)", "보고서 (2/2)"]
+
+
+def test_checklist_split_and_big_task_spread_over_days():
+    slots = day("2026-12-19") + day("2026-12-20")
+    acts = se.diff([], {"T1": task(checklist=["자료", "초안", "다듬기", "검토"])}, slots, [], NOW)
+    plan = acts[0]["detail"]["slots"]
+    assert [p["text"] for p in plan] == ["보고서 · 자료", "보고서 · 초안", "보고서 · 다듬기", "보고서 · 검토"]
+    days = [p["slot"].split("/")[0] for p in plan]
+    assert days.count("2026-12-19") == 2 and days.count("2026-12-20") == 2   # 하루 2칸까지
+
+
+def test_btag_pins_block_and_weekday_work_block_forbidden():
+    slots = day("2026-12-19")
+    acts = se.diff([], {"T1": task(btag="B3")}, slots, [], NOW)   # 토요일 B3 는 허용
+    assert {p["slot"].split("/")[1] for p in acts[0]["detail"]["slots"]} == {"B3"}
+    acts = se.diff([], {"T1": task(d="2026-12-18", btag="B3")}, day("2026-12-18"), [], NOW)
+    assert kinds(acts) == ["forbidden"]
+
+
+def test_two_tasks_do_not_take_same_slot():
+    acts = se.diff([], {"A": task("A", "가", "2026-12-18"), "B": task("B", "나", "2026-12-18")},
+                   day("2026-12-18"), [], NOW)
+    slots = [p["slot"] for a in acts for p in a["detail"]["slots"]]
+    assert len(slots) == len(set(slots)) == 2
+
+
+# ---------------------------------------------------------------- 장부·에코
+def _linked(t, slots):
+    cur = [s for s in slots if s["things_id"] == t["uuid"]]
+    row = {"link_id": 1, "things_uuid": t["uuid"], "gcal_event_id": None, "origin": "things", "blocked": 0}
+    row.update(se.snapshot(t, cur))
+    return row
+
+
+def test_echo_no_actions_when_state_matches_ledger():
+    t = task(d="2026-12-19")
+    slots = day("2026-12-19", filled={"B5/1": "보고서"}, things={"B5/1": "T1"})
+    assert se.diff([_linked(t, slots)], {"T1": t}, slots, [], NOW) == []
+
+
+def test_after_apply_ledger_update_stops_repeats(tmp_path):
+    """행동을 반영한 뒤 장부에 새 모습을 적으면 같은 행동이 다시 나오지 않는다(무한 왕복 방지)."""
+    led = se.Ledger(tmp_path / "sync.db")
+    t = task(d="2026-12-19")
+    slots = day("2026-12-19", filled={"B5/1": "보고서"}, things={"B5/1": "T1"})
+    led.upsert({k: v for k, v in _linked(t, slots).items() if k != "link_id"})
+    t2 = dict(t, title="보고서 v2")
+    acts = se.diff(led.links(), {"T1": t2}, slots, [], NOW)
+    assert kinds(acts) == ["slot_retitle"]
+    slots2 = day("2026-12-19", filled={"B5/1": "보고서 v2"}, things={"B5/1": "T1"})   # 반영됐다고 치고
+    led.upsert({k: v for k, v in _linked(t2, slots2).items() if k != "link_id"})
+    assert se.diff(led.links(), {"T1": t2}, slots2, [], NOW) == []
+
+
+def test_adopt_existing_pinned_slot():
+    slots = day("2026-12-19", filled={"B5/1": "보고서"}, things={"B5/1": "T1"})
+    assert kinds(se.diff([], {"T1": task()}, slots, [], NOW)) == ["adopt"]
+
+
+# ---------------------------------------------------------------- 충돌 우선순위
+def test_slot_move_updates_things_date():
+    t = task(d="2026-12-19")
+    old = day("2026-12-19", things={"B5/1": "T1"}, filled={"B5/1": "보고서"})
+    link = _linked(t, old)
+    new = day("2026-12-19") + day("2026-12-20", things={"B6/2": "T1"}, filled={"B6/2": "보고서"})
+    acts = se.diff([link], {"T1": t}, new, [], NOW)
+    assert kinds(acts) == ["things_set_when"] and not acts[0]["needs_approval"]
+    assert acts[0]["detail"]["date"] == "2026-12-20"
+
+
+def test_both_moved_sixblock_wins_for_time():
+    t = task(d="2026-12-19")
+    old = day("2026-12-19", things={"B5/1": "T1"}, filled={"B5/1": "보고서"})
+    link = _linked(t, old)
+    new = day("2026-12-19") + day("2026-12-20", things={"B6/2": "T1"}, filled={"B6/2": "보고서"})
+    acts = se.diff([link], {"T1": task(d="2026-12-21")}, new, [], NOW)
+    assert kinds(acts) == ["things_set_when"]
+    assert acts[0]["detail"]["date"] == "2026-12-20" and "6블록 우선" in acts[0]["reason"]
+
+
+def test_things_date_change_moves_slot():
+    t = task(d="2026-12-19")
+    slots = day("2026-12-19", things={"B5/1": "T1"}, filled={"B5/1": "보고서"}) + day("2026-12-20")
+    acts = se.diff([_linked(t, slots)], {"T1": task(d="2026-12-20")}, slots, [], NOW)
+    assert kinds(acts) == ["slot_move"] and acts[0]["detail"]["new"][0]["slot"].startswith("2026-12-20")
+
+
+def test_done_conflict_things_wins():
+    t = task(d="2026-12-19")
+    slots = day("2026-12-19", things={"B5/1": "T1"}, filled={"B5/1": "보고서"})
+    link = _linked(t, slots)
+    acts = se.diff([link], {"T1": task(d="2026-12-19", done=True)}, slots, [], NOW)
+    assert kinds(acts) == ["slot_done"] and acts[0]["detail"]["done"] is True
+    done_slots = day("2026-12-19", things={"B5/1": "T1"}, filled={"B5/1": "보고서"}, done={"B5/1": 1})
+    assert kinds(se.diff([link], {"T1": t}, done_slots, [], NOW)) == ["things_done"]
+    # 양쪽이 같은 값으로 바뀌었으면 할 일이 없다
+    assert se.diff([link], {"T1": task(d="2026-12-19", done=True)}, done_slots, [], NOW) == []
+
+
+def test_appointment_conflict_and_cal_todo():
+    t = task(d="2026-12-19")
+    slots = day("2026-12-19", things={"B5/1": "T1"}, filled={"B5/1": "보고서"})
+    ev = [{"date": "2026-12-19", "all_day": False, "start": "19:00", "end": "20:00", "title": "저녁 약속"},
+          {"date": "2026-12-19", "all_day": True, "start": None, "end": None, "title": "할: 세금 신고",
+           "uid": "u1"}]
+    acts = se.diff([_linked(t, slots)], {"T1": t}, slots, ev, NOW)
+    assert sorted(kinds(acts)) == ["cal_conflict", "cal_todo"]
+    todo = next(a for a in acts if a["kind"] == "cal_todo")
+    assert todo["title"] == "세금 신고" and todo["key"] == "u1@2026-12-19" and todo["needs_approval"]
+
+
+def test_unlink_when_things_trashed():
+    t = task(d="2026-12-19")
+    slots = day("2026-12-19", things={"B5/1": "T1"}, filled={"B5/1": "보고서"})
+    acts = se.diff([_linked(t, slots)], {"T1": dict(t, gone=True)}, slots, [], NOW)
+    assert kinds(acts) == ["unlink"]
+
+
+# ---------------------------------------------------------------- 차단기
+def test_flap_breaker_blocks_after_three(tmp_path):
+    led = se.Ledger(tmp_path / "sync.db")
+    t = task(d="2026-12-19")
+    slots = day("2026-12-19", things={"B5/1": "T1"}, filled={"B5/1": "보고서"})
+    led.upsert({k: v for k, v in _linked(t, slots).items() if k != "link_id"})
+    assert [led.note_action("T1", now=1000 + i) for i in range(4)] == [False, False, False, True]
+    assert not led.note_action("X", now=1000 + 700)          # 다른 항목·10분 밖은 상관없음
+    acts = se.diff(led.links(), {"T1": dict(t, title="바뀜")}, slots, [], NOW)
+    assert kinds(acts) == ["blocked"]
+
+
+# ---------------------------------------------------------------- 읽기기
+def test_read_things_from_db(tmp_path):
+    p = tmp_path / "things.sqlite"
+    c = sqlite3.connect(p)
+    c.executescript("""
+    CREATE TABLE TMTask (uuid TEXT, title TEXT, type INT, status INT, trashed INT, startDate INT,
+                         deadline INT, userModificationDate REAL);
+    CREATE TABLE TMTag (uuid TEXT, title TEXT);
+    CREATE TABLE TMTaskTag (tasks TEXT, tags TEXT);
+    CREATE TABLE TMChecklistItem (task TEXT, title TEXT, status INT, "index" INT);
+    """)
+    d = se.encode_things_date("2026-12-19")
+    c.executemany("INSERT INTO TMTask VALUES (?,?,?,?,?,?,?,?)", [
+        ("A", "보고서", 0, 0, 0, d, None, 0), ("B", "먼 일", 0, 0, 0, se.encode_things_date("2027-03-01"), None, 0),
+        ("C", "끝난 일", 0, 3, 0, d, None, 0), ("P", "프로젝트", 1, 0, 0, d, None, 0)])
+    c.executemany("INSERT INTO TMTag VALUES (?,?)", [("g1", "B5"), ("g2", "1h")])
+    c.executemany("INSERT INTO TMTaskTag VALUES (?,?)", [("A", "g1"), ("A", "g2")])
+    c.executemany("INSERT INTO TMChecklistItem VALUES (?,?,?,?)", [("A", "둘", 0, 2), ("A", "하나", 0, 1),
+                                                                   ("A", "끝", 3, 3)])
+    c.commit()
+    c.close()
+    from datetime import date
+    got = se.read_things(p, date(2026, 12, 18), date(2026, 12, 31), extra_uuids=["C"])
+    assert set(got) == {"A", "C"}
+    a = got["A"]
+    assert (a["date"], a["btag"], a["slots_needed"], a["checklist"]) == ("2026-12-19", "B5", 2, ["하나", "둘"])
+    assert got["C"]["done"]
+
+
+def test_read_slots_positions(tmp_path):
+    p = tmp_path / "blocks.db"
+    c = sqlite3.connect(p)
+    c.executescript("""
+    CREATE TABLE blocks (id INT, date TEXT, block_label TEXT, is_core INT);
+    CREATE TABLE slots (id INT, date TEXT, block_id INT, slot_index INT, start_time TEXT, end_time TEXT,
+                        do_text TEXT, done INT, is_routine INT, things_id TEXT);
+    CREATE TABLE app_settings (key TEXT, value TEXT);
+    CREATE TABLE day_block_time (date TEXT, times TEXT);
+    CREATE TABLE week_block_time (week_start TEXT, times TEXT);
+    """)
+    c.executemany("INSERT INTO blocks VALUES (?,?,?,?)", [(1, "2026-12-18", "B1", 1), (2, "2026-12-18", "점심", 0)])
+    c.executemany("INSERT INTO slots VALUES (?,?,?,?,?,?,?,?,?,?)", [
+        (10, "2026-12-18", 1, 0, "07:30", "08:00", "글쓰기", 0, 1, None),
+        (11, "2026-12-18", 1, 1, "08:00", "08:30", None, 0, 0, None),
+        (12, "2026-12-18", 2, 4, "11:40", "12:30", None, 0, 0, None)])
+    c.execute("INSERT INTO app_settings VALUES ('day_blocks_times_wd', ?)",
+              (json.dumps({"5": [{"start": "08:00", "end": "10:00"}] + [{}] * 7}),))
+    c.commit()
+    c.close()
+    from datetime import date
+    got = se.read_slots(p, date(2026, 12, 18), date(2026, 12, 19))
+    fri = [s for s in got if s["date"] == "2026-12-18"]
+    assert [(s["label"], s["pos"], s["text"]) for s in fri] == [("B1", 1, "글쓰기"), ("B1", 2, "")]
+    sat = [s for s in got if s["date"] == "2026-12-19"]      # 골격 없음 → 설정 시간표(토요일 덮어쓰기)
+    assert len(sat) == 24 and sat[0]["start"] == "08:00" and sat[0]["id"] is None
+
+
+def test_cli_refuses_without_shadow(capsys):
+    assert se.main(["--once"]) == 2
