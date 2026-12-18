@@ -653,6 +653,7 @@ def main(argv=None):
     p.add_argument("--days", type=int, default=14)
     p.add_argument("--no-cal", action="store_true")
     p.add_argument("--now", help="시험용 기준 시각(ISO, KST)")
+    p.add_argument("--quiet", action="store_true", help="화면 출력 없이(launchd 용, out 로그가 쌓이지 않게)")
     a = p.parse_args(argv)
     if not a.shadow or not a.once:
         print("1단계에서는 --shadow --once 로만 돈다(쓰기 모드는 아직 없다)", file=sys.stderr)
@@ -668,7 +669,8 @@ def main(argv=None):
         return 1
     res = run_shadow(blocks_db=a.blocks_db or config.DB_PATH, things_db=things_db, sync_db=a.sync_db,
                      log_path=a.log, days=a.days, use_cal=not a.no_cal, now=now)
-    print(json.dumps(res, ensure_ascii=False, indent=1))
+    if not a.quiet:
+        print(json.dumps(res, ensure_ascii=False, indent=1))
     return 0
 
 
