@@ -195,17 +195,34 @@ class FakeThings:
 
 
 # ---------------------------------------------------------------- 행동 반영
-def _place(sb, by_key, plan, uuid):
-    """계획한 칸마다 빈 칸인지 확인하며 쓰고(expected '') Things 할 일을 꽂는다. 쓴 칸 키 목록."""
-    done = []
+def _check_free(by_key, plan):
+    """쓰기 전에 계획한 칸이 모두 비었는지 먼저 본다(하나라도 차 있으면 아무것도 쓰지 않는다)."""
     for p in plan:
         s = by_key.get(p["slot"])
         if s is None or s["text"] or s["things_id"]:
-            raise WriteError(f"{p['slot']} 칸이 그 사이 차서 멈춤(쓴 칸: {done})")
-        sb.put_text(s, p["text"], "")
-        sb.pin(s, uuid, p["text"])
-        done.append(p["slot"])
-    return done
+            raise WriteError(f"{p['slot']} 칸이 그 사이 차서 멈춤(아무것도 쓰지 않음)")
+
+
+def _place(sb, by_key, plan, uuid):
+    """계획한 칸에 글을 쓰고(expected '') Things 할 일을 꽂는다. 도중에 실패하면 이번에 쓴 칸을 되돌린다."""
+    _check_free(by_key, plan)
+    done = []
+    try:
+        for p in plan:
+            s = by_key[p["slot"]]
+            sb.put_text(s, p["text"], "")
+            done.append((s, p["text"]))
+            sb.pin(s, uuid, p["text"])
+    except Exception as ex:
+        undone = []
+        for s, text in reversed(done):
+            try:
+                sb.put_text(s, "", text)     # 글을 비우면 서버가 Things 연결도 함께 끊는다
+                undone.append(se.slot_key(s))
+            except Exception:
+                pass
+        raise WriteError(f"{ex} (되돌린 칸: {undone or '없음'})") from ex
+    return [se.slot_key(s) for s, _ in done]
 
 
 def execute(a: dict, sb, th, slots: list[dict], now, links_by_key: dict, events=()) -> dict:
@@ -221,7 +238,7 @@ def execute(a: dict, sb, th, slots: list[dict], now, links_by_key: dict, events=
                 sb.put_text(s, a["title"], d["old"])
         return {"things_uuid": a["key"]}
     if k == "things_set_when":
-        if d.get("date"):
+        if d.get("date") and not d.get("inbox"):     # Inbox 할 일은 날짜를 넣지 않는다(엔진이 이미 빼지만 한 번 더)
             th.set_when(a["key"], d["date"])
         if d.get("btag"):
             th.set_btag(a["key"], d["btag"])
@@ -230,10 +247,11 @@ def execute(a: dict, sb, th, slots: list[dict], now, links_by_key: dict, events=
         link = links_by_key.get(a["key"], {})
         uuid = link.get("things_uuid") or a["key"]
         new = d["new"] if isinstance(d.get("new"), list) else []
-        for s in slots:                                  # 옛 칸 비우기(글이 그대로일 때만)
+        # 새 칸을 먼저 쓰고 나서 옛 칸을 비운다(중간에 실패해도 할 일이 칸에서 사라지지 않게)
+        _place(sb, by_key, new, uuid)
+        for s in slots:
             if s["things_id"] == uuid and se.slot_key(s) not in {p["slot"] for p in new}:
                 sb.put_text(s, "", s["text"])
-        _place(sb, by_key, new, uuid)
         return {"things_uuid": uuid, "gcal_event_id": d.get("event") or link.get("gcal_event_id")}
     if k == "place_task":
         _place(sb, by_key, d["slots"], a["key"])
@@ -241,8 +259,12 @@ def execute(a: dict, sb, th, slots: list[dict], now, links_by_key: dict, events=
     if k == "cal_todo":
         if not d.get("slots"):
             raise WriteError("놓을 칸이 없어 만들지 않음")
+        _check_free(by_key, d["slots"])                  # 칸이 없으면 Things 할 일도 만들지 않는다
         uuid = th.add(a["title"], d["date"])
-        _place(sb, by_key, d["slots"], uuid)
+        try:
+            _place(sb, by_key, d["slots"], uuid)
+        except WriteError as ex:
+            raise WriteError(f"{ex}. Things 에는 할 일이 만들어졌음(id {uuid}), 칸은 사람이 정해 주세요") from ex
         return {"things_uuid": uuid, "gcal_event_id": a["key"], "origin": "gcal"}
     if k == "cal_conflict":
         s = by_key.get(d["slot"])
@@ -255,8 +277,8 @@ def execute(a: dict, sb, th, slots: list[dict], now, links_by_key: dict, events=
             raise WriteError("옮길 빈 허용 칸이 없음")
         plan[0]["text"] = s["text"]
         uuid = s["things_id"]
+        _place(sb, by_key, plan, uuid)                  # 새 칸 먼저, 그다음 겹치던 칸 비우기
         sb.put_text(s, "", s["text"])
-        _place(sb, by_key, plan, uuid)
         return {"things_uuid": uuid}
     return {}    # 알림 종류: 반영할 것이 없다
 
@@ -275,10 +297,10 @@ def _relink(ledger, info, things, slots, events, origin_default="sixblock"):
 
 
 def run_apply(*, blocks_db, things_db, sync_db, base_url, things_writer=None, days=14, use_cal=True,
-              now=None, force=False) -> dict:
+              now=None) -> dict:
     """자동 행동은 반영하고, 승인 행동은 대기열에, 승인된 것은 반영한다."""
     from app.common import KST
-    if not (write_enabled() or force):
+    if not write_enabled():
         raise SystemExit(f"쓰기가 꺼져 있다({WRITE_ENV}=1 이 아님). 그림자 모드(--shadow)를 쓰세요")
     now = now or datetime.now(KST)
     ledger = se.Ledger(sync_db)
@@ -323,6 +345,13 @@ def run_apply(*, blocks_db, things_db, sync_db, base_url, things_writer=None, da
     for r in pc.execute("SELECT * FROM sync_pending WHERE status = 'approved' ORDER BY id").fetchall():
         a = json.loads(r["action"])
         links, things, slots, events = reread()
+        # 승인한 뒤 상황이 바뀌었으면(같은 제안이 지금은 안 나옴) 낡은 승인으로 쓰지 않는다
+        if a["kind"] in APPROVAL_KINDS_EXEC and act_digest(a) not in {
+                act_digest(x) for x in se.diff(links, things, slots, events, now) if x["needs_approval"]}:
+            pc.execute("UPDATE sync_pending SET status = 'stale', result = ?, decided_at = ? WHERE id = ?",
+                       ("승인 뒤 상황이 바뀌어 다시 제안을 받아야 함", _now(), r["id"]))
+            pc.commit()
+            continue
         try:
             if ledger.note_action(a["key"]):
                 raise WriteError(f"{a['key']} 는 10분 안에 너무 자주 오가 차단됨")

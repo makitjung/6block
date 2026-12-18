@@ -118,7 +118,8 @@ def test_approved_but_slot_filled_meanwhile_fails_safely(world):
     first = act["detail"]["slots"][0]["slot"]
     world["sb"].slots[first]["text"] = "사람이 적음"          # 승인과 반영 사이에 사람이 칸을 씀
     rep = _run(world)
-    assert rep["errors"] and c.execute("SELECT status FROM sync_pending").fetchone()[0] == "failed"
+    # 제안 내용이 달라졌으므로 낡은 승인으로 보고 쓰지 않는다(사람이 적은 칸은 그대로)
+    assert rep["approved"] == [] and c.execute("SELECT status FROM sync_pending ORDER BY id LIMIT 1").fetchone()[0] == "stale"
     assert world["sb"].slots[first]["text"] == "사람이 적음"
 
 
@@ -170,3 +171,37 @@ def test_sync_page_and_approve(client):
     assert "이미" in r.headers["location"] or "%EC%9D%B4%EB%AF%B8" in r.headers["location"]
     c = sa.pending_conn(cfg.DB_PATH.parent / "sync.db")
     assert c.execute("SELECT status FROM sync_pending WHERE id = ?", (pid,)).fetchone()[0] == "approved"
+
+
+def test_partial_failure_rolls_back_written_slots(world):
+    """두 칸 중 둘째 칸 연결이 실패하면 첫 칸에 쓴 글을 되돌린다."""
+    _run(world)
+    c = sa.pending_conn(world["db"])
+    c.execute("UPDATE sync_pending SET status = 'approved'")
+    c.commit()
+    sb = world["sb"]
+    orig_pin = sb.pin
+    calls = {"n": 0}
+
+    def flaky_pin(s, uuid, title):
+        calls["n"] += 1
+        if calls["n"] == 2:
+            raise sa.WriteError("연결 실패")
+        orig_pin(s, uuid, title)
+    sb.pin = flaky_pin
+    rep = _run(world)
+    assert rep["errors"] and "되돌린 칸" in rep["errors"][0]
+    assert not any(s["text"] or s["things_id"] for s in sb.slots.values())
+
+
+def test_stale_approval_is_not_applied(world):
+    _run(world)
+    c = sa.pending_conn(world["db"])
+    c.execute("UPDATE sync_pending SET status = 'approved'")
+    c.commit()
+    world["things"]["T1"] = task(n=2, d="2026-12-20")   # 승인 뒤 Things 날짜가 바뀜 → 제안 내용이 달라짐
+    world["slots"][:] = day("2026-12-19") + day("2026-12-20")
+    world["sb"].__init__(world["slots"])
+    rep = _run(world)
+    assert rep["approved"] == [] and world["sb"].calls == []
+    assert c.execute("SELECT status FROM sync_pending ORDER BY id LIMIT 1").fetchone()[0] == "stale"
