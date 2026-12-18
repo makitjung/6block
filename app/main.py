@@ -14,7 +14,7 @@ from app.common import BASE_DIR, KST, asset_ver
 from app.config import ALLOWED_ORIGINS
 from app.db import get_settings, init_db
 from app.integrations import gcal, things
-from app.routes import analytics, day, plan, reflect, settings, week
+from app.routes import analytics, day, plan, reflect, settings, suggest, week
 
 
 def _warm_caches():
@@ -65,7 +65,7 @@ app = FastAPI(title="6block", lifespan=lifespan)
 app.mount("/static", StaticFiles(directory=BASE_DIR / "static"), name="static")
 
 for _router in (day.router, week.router, plan.router, settings.router,
-                analytics.router, reflect.router):
+                analytics.router, reflect.router, suggest.router):
     app.include_router(_router)
 
 

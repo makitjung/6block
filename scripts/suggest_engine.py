@@ -1,0 +1,106 @@
+# 매일 새벽 캘린더·Things·6블록 장기표·Record·카톡 분석을 모아 Claude 에게 할 일 제안 5~10건을 받아 제안함(suggest.db)에 넣는다
+import json
+import subprocess
+import sys
+from datetime import date, datetime
+from pathlib import Path
+
+HOME = Path.home()
+HERE = Path(__file__).resolve().parent
+sys.path.insert(0, str(HERE))
+sys.path.insert(0, str(HERE.parent / "app"))
+import lt_view  # noqa: E402
+import suggest_store  # noqa: E402
+
+B = HOME / "Library/Mobile Documents/com~apple~CloudDocs/(CWK)일상/bin"
+REC_PY = str(HOME / "dev/Record/.venv/bin/python")
+CLAUDE = str(HOME / ".local/bin/claude")
+DIGEST = HOME / "dev/kakao-digest/last_digest.md"
+DB = HOME / "6block-data/suggest.db"
+
+# Record 에서 최근 3일 상담 제목·요약과 '다시 볼 날'이 온 항목을 뽑는 짧은 코드(Record venv 로 실행)
+REC_SNIPPET = """
+import sys, json; sys.path.insert(0, '%s')
+from datetime import date, timedelta
+from app import store, review
+since = (date.today() - timedelta(days=3)).isoformat()
+out = ['[최근 3일 상담]']
+for r in store.list_entries(limit=40, since=since):
+    f = r.get('fields') or {}
+    if (f.get('title') or '').startswith('코딩 알아둘 점'):
+        continue  # 코딩 학습 기록은 할 일 재료가 아니다
+    out.append('- ' + (f.get('title') or '')[:80] + ' :: ' + (f.get('summary') or '')[:200].replace('\\n', ' '))
+out.append('[다시 볼 날이 온 것]')
+for it in [i for i in review.agenda()['items'] if i.get('due') and not i.get('done')][:10]:
+    out.append('- ' + (it.get('title') or '')[:80])
+print('\\n'.join(out))
+""" % (HOME / "dev/Record")
+
+
+def sh(cmd, timeout=90, **kw) -> str:
+    r = subprocess.run(cmd, capture_output=True, text=True, timeout=timeout, **kw)
+    if r.returncode != 0:
+        raise RuntimeError((r.stderr or r.stdout)[-200:])
+    return r.stdout.strip()
+
+
+def no_work(text: str) -> str:
+    # 업무 캘린더 줄은 재료에서 뺀다(업무 자료는 제안 대상이 아니다)
+    return "\n".join(l for l in text.splitlines() if "(업무)" not in l)
+
+
+def materials(day: date) -> dict:
+    m = {}
+    jobs = {
+        "오늘 브리핑(캘린더·6블록·Things 오늘)": lambda: no_work(sh([REC_PY, str(B / "daylink.py"), "brief", day.isoformat()])),
+        "다음 주 일정": lambda: no_work("\n".join(json.loads(sh([REC_PY, str(B / "daylink.py"), "week", day.isoformat()]))["다음주일정"])),
+        "Things Inbox(묵은 일수·제목)": lambda: "\n".join(sh(["/usr/bin/python3", str(B / "things_ctx.py"), "inbox"]).splitlines()[:40]),
+        "6블록 장기표": lambda: lt_view.report(lt_view.load(day)),
+        "Record": lambda: sh([REC_PY, "-c", REC_SNIPPET]),
+        "카톡 저녁 분석(최근)": lambda: (DIGEST.read_text()[:4000]
+                                  if DIGEST.exists() and (datetime.now().timestamp() - DIGEST.stat().st_mtime) < 2 * 86400 else ""),
+    }
+    for name, fn in jobs.items():
+        try:
+            m[name] = fn()
+        except Exception as e:
+            m[name] = f"(읽기 실패: {type(e).__name__} {str(e)[:80]})"
+    return m
+
+
+PROMPT = """너는 매킷의 일정 비서다. 아래 기록들을 보고 앞으로 며칠 안에 해야 할 '할 일' 제안을 5~10건 만든다.
+규칙
+1. 이미 Things 나 6블록·캘린더에 잡혀 있는 일과 같은 것은 내지 않는다. '이미 제안한 것' 목록과 같거나 비슷한 것도 내지 않는다(거절한 것은 특히).
+2. 우선: 장기표에서 이번 주 진척이 없는 항목의 다음 한 걸음, 다가오는 약속·일정의 준비 거리, Record 상담에서 결정했지만 손대지 않은 일, 카톡에서 내가 하기로 한 일, Inbox 에서 오래 묵었는데 지금 할 만한 것.
+3. 할 일은 동사로 끝나는 한 줄(40자 안), 30분~2시간 안에 끝낼 크기로. 근로감독 업무·사건 관련 일은 내지 않는다.
+4. 출력은 JSON 배열만. 설명 문장 없이. 형식: [{"title": "...", "reason": "근거 한두 문장(어느 기록의 무슨 내용인지)", "source": "장기표|캘린더|Things|Record|카톡", "when": "YYYY-MM-DD 또는 빈 문자열"}]
+"""
+
+
+def run(day: date, dry: bool = False) -> str:
+    m = materials(day)
+    conn = suggest_store.connect(DB)
+    hist = suggest_store.history(conn)
+    body = "\n\n".join(f"### {k}\n{v}" for k, v in m.items() if v)
+    body += "\n\n### 이미 제안한 것(상태)\n" + "\n".join(f"- {h['title']} ({h['status']})" for h in hist)
+    prompt = f"오늘: {day.isoformat()}({'월화수목금토일'[day.weekday()]})\n{PROMPT}\n{body}"
+    out = sh([CLAUDE, "-p", "--model", "sonnet", "--tools", "", "--strict-mcp-config",
+              "--no-session-persistence", "--output-format", "text"], timeout=600, input=prompt)
+    raw = out[out.find("["): out.rfind("]") + 1]
+    items = [i for i in json.loads(raw) if isinstance(i, dict)][:10]
+    if dry:
+        conn.close()
+        return json.dumps(items, ensure_ascii=False, indent=1) + f"\n(재료 {len(body)}자, 넣지 않음)"
+    n = suggest_store.add(conn, day.isoformat(), items)
+    conn.close()
+    return f"제안 {len(items)}건 중 새로 넣음 {n}건"
+
+
+if __name__ == "__main__":
+    a = [x for x in sys.argv[1:] if not x.startswith("--")]
+    day = date.fromisoformat(a[0]) if a else date.today()
+    if "--materials" in sys.argv:
+        for k, v in materials(day).items():
+            print(f"### {k}\n{v}\n")
+    else:
+        print(datetime.now().strftime("%m-%d %H:%M"), run(day, dry="--dry" in sys.argv), flush=True)

@@ -1,0 +1,48 @@
+{% extends "base.html" %}
+{% set active = 'suggest' %}
+{% block title %}제안함 | 6block{% endblock %}
+{% block content %}
+<section class="hero">
+    <div class="hero-date">
+        <div class="hero-date-main">제안함</div>
+        <div class="hero-date-sub mono">기록에서 뽑은 할 일 제안 · 수락하면 Things Inbox 로</div>
+    </div>
+</section>
+{% if msg %}<p class="card" role="status">{{ msg }}</p>{% endif %}
+
+<section class="card">
+    <h2 class="card-title">새 제안 <span class="card-sub">{{ new|length }}건</span></h2>
+    {% for s in new %}
+    <div class="sg-item">
+        <div class="sg-title">{{ s.title }}</div>
+        <div class="sg-meta">{{ s.source }}{% if s.when_hint %} · {{ s.when_hint }} 쯤{% endif %} · {{ s.made_date }} 제안</div>
+        {% if s.reason %}<div class="sg-reason">{{ s.reason }}</div>{% endif %}
+        <div class="sg-actions">
+            <form method="post" action="/suggest/{{ s.id }}/accept"><button type="submit" class="primary-btn">Things 에 넣기</button></form>
+            <form method="post" action="/suggest/{{ s.id }}/reject"><button type="submit" class="ghost-btn">안 함</button></form>
+        </div>
+    </div>
+    {% else %}
+    <p class="sg-meta">새 제안이 없습니다. 매일 새벽 5시 30분에 새로 만듭니다.</p>
+    {% endfor %}
+</section>
+
+{% if done %}
+<section class="card">
+    <h2 class="card-title">최근 처리 <span class="card-sub">거절한 것은 다시 제안하지 않습니다</span></h2>
+    {% for s in done %}
+    <div class="sg-meta">{{ '넣음' if s.status == 'accepted' else '안 함' }} · {{ s.title }}</div>
+    {% endfor %}
+</section>
+{% endif %}
+
+<style>
+.sg-item { padding: 10px 0; border-bottom: 1px solid var(--border, #e5e5e5); }
+.sg-item:last-child { border-bottom: 0; }
+.sg-title { font-weight: 600; }
+.sg-meta { color: var(--text-muted); font-size: 12px; margin-top: 2px; }
+.sg-reason { font-size: 13px; margin-top: 4px; }
+.sg-actions { display: flex; gap: 8px; margin-top: 8px; }
+.sg-actions form { margin: 0; }
+</style>
+{% endblock %}
