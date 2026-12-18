@@ -10,8 +10,11 @@
 4. 같은 항목에 10분 안에 행동이 3번 넘게 생기면 차단(blocked)하고 사람에게 넘긴다.
    세는 일(Ledger.note_action)은 실제로 쓰는 2단계 실행기가 행동을 반영할 때마다 부른다. 그림자 모드는
    반영하지 않아 같은 행동이 매번 다시 나오므로 세지 않는다. diff 는 차단 표시만 존중한다.
-5. 배치는 지침의 허용 칸만 쓴다. 평일은 B1 둘째 칸과 B5·B6, 주말은 B1~B6, 비어 있는 칸만,
-   지나간 칸과 캘린더 시간 약속에 겹치는 칸은 뺀다. 평일 B2~B4 는 어떤 경우에도 쓰지 않는다.
+5. 배치는 지침의 허용 칸만 쓴다. 평일은 B1 둘째 칸과 B6(B5 는 2026-12-18 부터 공부 전용),
+   주말은 B1~B6, 비어 있는 칸만, 지나간 칸과 캘린더 시간 약속에 겹치는 칸은 뺀다.
+   평일 금지 블록(기본 B2~B5)은 6블록 설정 app_settings 의 sync_forbid_weekday(JSON 목록)로 바꿀 수 있다.
+6. 쪼개기는 30m·1h·2h 태그로만 한다(체크리스트는 책 목록처럼 작업 조각이 아닌 경우가 있어 쓰지 않는다).
+7. 완료 맞추기는 기존 things_sync.py 하나가 맡는다(이중 처리 방지). 이 엔진은 완료를 다루지 않는다.
 
 1단계는 그림자 모드만 있다. 세 쪽은 모두 읽기 전용으로 열고, 행동은 sync_shadow.log 에 JSON 한 줄씩
 '했을 행동'으로만 남긴다. sync.db 는 이 엔진 전용 파일이라 운영 blocks.db 에는 표를 만들지 않는다.
@@ -39,7 +42,9 @@ THINGS_GLOB = ("~/Library/Group Containers/JLMPQHK86H.com.culturedcode.ThingsMac
                "ThingsData-*/Things Database.thingsdatabase/main.sqlite")
 
 CORE = ("B1", "B2", "B3", "B4", "B5", "B6")
-WORK = {"B2", "B3", "B4"}                 # 평일 근무 블록. 배치 금지
+FORBID_WEEKDAY_DEFAULT = ("B2", "B3", "B4", "B5")   # 평일 배치 금지: 근무 B2~B4 + 공부 B5(2026-12-18 매킷)
+FORBID_KEY = "sync_forbid_weekday"                  # app_settings 에 JSON 목록으로 두면 이 값을 쓴다
+_forbid = set(FORBID_WEEKDAY_DEFAULT)
 DUR_TAGS = {"30m": 1, "1h": 2, "2h": 4}   # Things 태그 → 30분 칸 수
 TODO_PREFIX = "할:"                        # 캘린더에서 이 머리로 시작하는 일정은 할 일로 본다
 SPLIT_FROM = 4                            # 이 칸 수 이상이면 하루 2칸씩 이틀 이상에 나눈다
@@ -58,6 +63,7 @@ CREATE TABLE IF NOT EXISTS sync_links (
     fp_slots TEXT,        -- 칸 위치 목록 JSON ["2026-12-19/B5/1", ...] (블록 안 순번은 1부터)
     fp_slot_done INTEGER, -- 그 칸들이 모두 완료였나
     fp_evtime TEXT,       -- 이어진 캘린더 일정의 'YYYY-MM-DD HH:MM-HH:MM'
+    fp_evtitle TEXT,      -- 이어진 캘린더 일정 제목(반복 일정 회차를 옮겼을 때 알아보는 데 씀)
     origin TEXT NOT NULL, -- things | sixblock | gcal (처음 만든 쪽)
     blocked INTEGER NOT NULL DEFAULT 0,
     updated_at TEXT NOT NULL
@@ -98,6 +104,26 @@ def _min(hhmm: str) -> int:
     return int(hhmm[:2]) * 60 + int(hhmm[3:5])
 
 
+def set_forbidden(labels) -> set[str]:
+    """평일 금지 블록을 바꾼다. 비었거나 잘못된 값이면 기본값. B2~B4(근무)는 늘 포함한다."""
+    global _forbid
+    got = {x for x in (labels or []) if x in CORE}
+    _forbid = (got or set(FORBID_WEEKDAY_DEFAULT)) | {"B2", "B3", "B4"}
+    return _forbid
+
+
+def read_forbidden(blocks_db) -> set[str]:
+    c = _ro(blocks_db)
+    try:
+        r = c.execute("SELECT value FROM app_settings WHERE key = ?", (FORBID_KEY,)).fetchone()
+    finally:
+        c.close()
+    try:
+        return set_forbidden(json.loads(r[0]) if r else None)
+    except (ValueError, TypeError):
+        return set_forbidden(None)
+
+
 def slot_key(s: dict) -> str:
     return f"{s['date']}/{s['label']}/{s['pos']}"
 
@@ -115,18 +141,15 @@ def read_things(db_path, start: date, end: date, extra_uuids=()) -> dict[str, di
         tags: dict[str, list[str]] = {}
         for r in c.execute("SELECT tt.tasks, t.title FROM TMTaskTag tt JOIN TMTag t ON t.uuid = tt.tags"):
             tags.setdefault(r[0], []).append(r[1])
-        checks: dict[str, list[str]] = {}
-        for r in c.execute("SELECT task, title FROM TMChecklistItem WHERE status = 0 ORDER BY task, \"index\""):
-            checks.setdefault(r[0], []).append(r[1])
         rows = list(c.execute(
-            "SELECT uuid, title, status, trashed, startDate, deadline, userModificationDate FROM TMTask "
+            "SELECT uuid, title, status, trashed, start, startDate, deadline FROM TMTask "
             "WHERE type = 0 AND trashed = 0 AND status = 0 AND startDate IS NOT NULL AND startDate <= ?",
             (encode_things_date(end.isoformat()),)))
         extra = [u for u in extra_uuids if u]
         for i in range(0, len(extra), 500):
             part = extra[i:i + 500]
             rows += list(c.execute(
-                "SELECT uuid, title, status, trashed, startDate, deadline, userModificationDate FROM TMTask "
+                "SELECT uuid, title, status, trashed, start, startDate, deadline FROM TMTask "
                 f"WHERE uuid IN ({','.join('?' * len(part))})", part))
     finally:
         c.close()
@@ -140,8 +163,8 @@ def read_things(db_path, start: date, end: date, extra_uuids=()) -> dict[str, di
             "date": decode_things_date(r["startDate"]),
             "deadline": decode_things_date(r["deadline"]),
             "btag": btags[0] if btags else "",
-            "slots_needed": dur,               # 0 이면 태그 없음 → 체크리스트 수 또는 1칸
-            "checklist": checks.get(r["uuid"], []),
+            "slots_needed": dur,               # 0 이면 태그 없음 → 1칸
+            "inbox": r["start"] == 0,          # Inbox 할 일. 날짜를 넣으면 Inbox 를 벗어나 Todoist 에서 지워진다
             "done": r["status"] == 3, "gone": bool(r["trashed"]) or r["status"] == 2,
         }
     return out
@@ -228,13 +251,13 @@ def read_events(start: date, end: date) -> list[dict]:
 
 # ---------------------------------------------------------------- 허용 칸·배치
 def allowed(s: dict) -> bool:
-    """지침의 허용 칸인가. 평일 B1 둘째 칸·B5·B6, 주말 B1~B6. 평일 B2~B4 는 절대 아니다."""
+    """지침의 허용 칸인가. 평일은 금지 블록(기본 B2~B5)을 빼고 B1 은 둘째 칸만, 주말 B1~B6."""
     weekend = date.fromisoformat(s["date"]).weekday() >= 5
     if s["label"] not in CORE:
         return False
     if weekend:
         return True
-    if s["label"] in WORK:
+    if s["label"] in _forbid:
         return False
     if s["label"] == "B1":
         return s["pos"] == 2
@@ -270,16 +293,17 @@ def free_slots(slots: list[dict], events: list[dict], now: datetime) -> list[dic
 
 
 def pieces_of(task: dict) -> list[str]:
-    """할 일을 30분 칸 글로 쪼갠다. 체크리스트가 있으면 항목 하나가 한 칸, 아니면 태그 칸 수만큼 (i/n)."""
-    if task["checklist"]:
-        return [f"{task['title']} · {x}" for x in task["checklist"]]
+    """할 일을 30분 칸 글로 쪼갠다. 30m·1h·2h 태그의 칸 수만큼 (i/n), 태그가 없으면 1칸."""
     n = task["slots_needed"] or 1
     return [task["title"]] if n == 1 else [f"{task['title']} ({i}/{n})" for i in range(1, n + 1)]
 
 
-def plan_placement(task: dict, free: list[dict], first_day: str, taken: set[str]):
+def plan_placement(task: dict, free: list[dict], first_day: str, taken: set[str], near: int | None = None):
     """빈 허용 칸에 조각을 놓는다. 큰 일(4칸 이상)은 하루 2칸까지만 써서 이틀 이상에 나눈다.
-    B 태그가 있으면 그 블록만 쓴다. 자리가 모자라면 None."""
+    B 태그가 있으면 그 블록만 쓴다. near(분)를 주면 첫날은 그 시각에 가까운 칸부터 쓴다. 자리가 모자라면 None."""
+    if near is not None:
+        free = sorted(free, key=lambda s: (s["date"], abs(_min(s["start"]) - near) if s["date"] == first_day
+                                           else _min(s["start"])))
     pieces = pieces_of(task)
     per_day = PER_DAY_WHEN_SPLIT if len(pieces) >= SPLIT_FROM else len(pieces)
     last = (date.fromisoformat(first_day) + timedelta(days=SEARCH_DAYS)).isoformat()
@@ -360,6 +384,7 @@ def snapshot(task: dict | None, slots: list[dict], event: dict | None = None) ->
         "fp_slots": json.dumps([slot_key(s) for s in slots], ensure_ascii=False),
         "fp_slot_done": int(bool(slots) and all(s["done"] for s in slots)),
         "fp_evtime": _evtime(event) if event else None,
+        "fp_evtitle": (event.get("title") or "").strip() if event else None,
         "slot_date": first.get("date"), "block_id": first.get("block_id"), "slot_index": first.get("slot_index"),
     }
 
@@ -432,9 +457,13 @@ def diff(links: list[dict], things: dict[str, dict], slots: list[dict], events: 
                 first = new_slots[0] if new_slots else None
                 want_date, want_tag = (first.split("/")[0], first.split("/")[1]) if first else (None, None)
                 if t and (t["date"] != want_date or (t["btag"] and t["btag"] != want_tag)):
-                    acts.append(_act("things_set_when", key, t["title"], approval=False,
-                                     reason=("양쪽이 다 바뀜, 칸은 6블록 우선" if things_moved else "6블록에서 칸을 옮김"),
-                                     date=want_date, btag=want_tag if t["btag"] else "", slots=new_slots))
+                    why = "양쪽이 다 바뀜, 칸은 6블록 우선" if things_moved else "6블록에서 칸을 옮김"
+                    if t["inbox"]:
+                        # Inbox 할 일에 날짜를 넣으면 Todoist 데몬이 '범위 이탈'로 Todoist 에서 지운다 → B 태그만
+                        want_date, why = None, why + "(Inbox 할 일이라 날짜는 두고 B 태그만)"
+                    if want_date or (t["btag"] and t["btag"] != want_tag):
+                        acts.append(_act("things_set_when", key, t["title"], approval=False, reason=why,
+                                         date=want_date, btag=want_tag if t["btag"] else "", slots=new_slots))
             elif things_moved:
                 moved = dict(t)
                 first_day = max(t["date"] or today, today)
@@ -446,17 +475,6 @@ def diff(links: list[dict], things: dict[str, dict], slots: list[dict], events: 
                 else:
                     acts.append(_act("unplaceable", key, t["title"], approval=True,
                                      reason="Things 날짜가 바뀌었지만 옮길 빈 허용 칸이 없음", date=t["date"]))
-
-            # 완료: 양쪽이 다르게 바뀌면 Things 우선
-            if t and cur:
-                t_changed = int(t["done"]) != (l["fp_done"] or 0)
-                s_changed = now_fp["fp_slot_done"] != (l["fp_slot_done"] or 0)
-                if t_changed and (not s_changed or now_fp["fp_slot_done"] != int(t["done"])):
-                    acts.append(_act("slot_done", key, t["title"], approval=False,
-                                     reason="Things 완료 상태가 바뀜(완료는 Things 우선)", done=t["done"], slots=new_slots))
-                elif s_changed and not t_changed:
-                    acts.append(_act("things_done", key, t["title"], approval=False,
-                                     reason="6블록 칸 완료가 바뀜", done=bool(now_fp["fp_slot_done"])))
 
             # 약속과 겹침: 약속(캘린더)이 이기고, 칸은 다른 자리로 옮기자고 제안(이어진 일정 자신은 빼고 본다)
             own_busy = (_busy([e for e in events if event_uid(e) != l["gcal_event_id"]])
@@ -473,17 +491,27 @@ def diff(links: list[dict], things: dict[str, dict], slots: list[dict], events: 
             if l["gcal_event_id"]:
                 e = ev_by_uid.get(l["gcal_event_id"])
                 if e is None:
+                    # 반복 일정의 한 회차를 다른 날로 옮기면 키(UID@날짜)가 바뀐다. 같은 UID·제목의
+                    # 연결 안 된 회차가 있으면 '옮겨진 것'으로 본다
+                    base = l["gcal_event_id"].rsplit("@", 1)[0]
+                    e = next((x for u, x in ev_by_uid.items() if u not in linked_events and x.get("uid") == base
+                              and (x.get("title") or "").strip() == (l.get("fp_evtitle") or (x.get("title") or "").strip())
+                              and u.rsplit("@", 1)[-1] != l["gcal_event_id"].rsplit("@", 1)[-1]), None)
+                    if e is not None:
+                        linked_events.add(event_uid(e))
+                if e is None:
                     acts.append(_act("unlink", key, l["fp_title"], approval=False, reason="캘린더 일정이 사라짐"))
                 elif _evtime(e) != l["fp_evtime"]:
                     # 새 자리도 허용 칸·빈 칸 규칙을 그대로 지킨다. 자리가 없으면 사람에게 넘긴다
-                    fake = {"title": l["fp_title"] or e["title"], "checklist": [], "btag": "",
+                    fake = {"title": l["fp_title"] or e["title"], "btag": "",
                             "slots_needed": max(1, len(json.loads(l["fp_slots"] or "[]")))}
-                    plan = plan_placement(fake, free, max(e["date"], today), taken)
+                    plan = plan_placement(fake, free, max(e["date"], today), taken,
+                                          near=_min(e["start"]) if e.get("start") else None)
                     if plan:
                         taken.update(p["slot"] for p in plan)
                         acts.append(_act("slot_move", key, e["title"], approval=False,
                                          reason="캘린더 일정 시각이 바뀜(약속 우선)", old=l["fp_evtime"],
-                                         new=plan, evtime=_evtime(e)))
+                                         new=plan, evtime=_evtime(e), event=event_uid(e)))
                     else:
                         acts.append(_act("unplaceable", key, e["title"], approval=True,
                                          reason="캘린더 일정이 옮겨졌지만 새 날짜 근처에 빈 허용 칸이 없음",
@@ -509,13 +537,12 @@ def diff(links: list[dict], things: dict[str, dict], slots: list[dict], events: 
         if plan:
             taken.update(p["slot"] for p in plan)
             acts.append(_act("place_task", uuid, t["title"], approval=True,
-                             reason=("Things 체크리스트로 쪼갬" if t["checklist"] else
-                                     f"{len(plan)}칸 필요(태그 {t['slots_needed'] or '없음→1칸'})"),
+                             reason=f"{len(plan)}칸 필요(태그 {t['slots_needed'] or '없음→1칸'})",
                              date=t["date"], slots=plan))
-        elif t["btag"] in WORK:
-            # 평일 B2~B4 는 허용 칸에서 빠지므로, 찾는 기간 안 주말의 같은 블록에도 자리가 없으면 여기로 온다
+        elif t["btag"] in _forbid:
+            # 평일 금지 블록은 허용 칸에서 빠지므로, 찾는 기간 안 주말의 같은 블록에도 자리가 없으면 여기로 온다
             acts.append(_act("forbidden", uuid, t["title"], approval=True,
-                             reason=f"{t['btag']} 태그: 평일은 근무 블록이라 못 쓰고 주말 {t['btag']}에도 빈 칸이 없음",
+                             reason=f"{t['btag']} 태그: 평일은 배치 금지 블록이고 주말 {t['btag']}에도 빈 칸이 없음",
                              date=t["date"]))
         else:
             acts.append(_act("unplaceable", uuid, t["title"], approval=True,
@@ -528,41 +555,82 @@ def diff(links: list[dict], things: dict[str, dict], slots: list[dict], events: 
         if not title.startswith(TODO_PREFIX) or uid in linked_events or e["date"] < today:
             continue
         name = title[len(TODO_PREFIX):].strip()
-        fake = {"title": name, "checklist": [], "slots_needed": 1, "btag": ""}
+        fake = {"title": name, "slots_needed": 1, "btag": ""}
         if not e.get("all_day") and e.get("start"):
             fake["slots_needed"] = max(1, (_min(e["end"] or e["start"]) - _min(e["start"]) + 29) // 30)
-        plan = plan_placement(fake, free, e["date"], taken)
+        plan = plan_placement(fake, free, e["date"], taken, near=_min(e["start"]) if e.get("start") else None)
         if plan:
             taken.update(p["slot"] for p in plan)
         acts.append(_act("cal_todo", uid, name, approval=True,
                          reason="캘린더 '할:' 일정 → Things 할 일과 칸을 만들자는 제안",
-                         date=e["date"], cal=e.get("cal"), slots=plan or []))
+                         date=e["date"], cal=e.get("cal"), evtime=_evtime(e), evtitle=title, slots=plan or []))
     return acts
 
 
 # ---------------------------------------------------------------- 실행
-def run_shadow(*, blocks_db, things_db, sync_db, log_path, days=14, use_cal=True, now=None) -> dict:
-    from app.common import KST
-    now = now or datetime.now(KST)
+LOG_MAX = 5 * 1024 * 1024     # 그림자 로그가 이보다 커지면 .1 로 돌린다(한 벌만 남김)
+
+
+def collect(*, blocks_db, things_db, links, days=14, use_cal=True, now):
+    """세 쪽을 읽어 diff 에 넣을 재료를 모은다(전부 읽기 전용)."""
     start = now.date()
     end = start + timedelta(days=days - 1)
-    ledger = Ledger(sync_db, readonly=True)   # 그림자 모드는 장부도 고치지 않는다
-    links = ledger.links()
+    read_forbidden(blocks_db)
     things = read_things(things_db, start, end, [l["things_uuid"] for l in links])
     slots = read_slots(blocks_db, start, end + timedelta(days=SEARCH_DAYS))
     events = read_events(start, end + timedelta(days=SEARCH_DAYS)) if use_cal else []
+    return things, slots, events
+
+
+def _rotate(path: Path):
+    try:
+        if path.stat().st_size > LOG_MAX:
+            os.replace(path, path.with_name(path.name + ".1"))
+    except FileNotFoundError:
+        pass
+
+
+def actions_digest(acts) -> str:
+    """행동 목록의 지문. 지난 회차와 같으면 로그에 다시 쓰지 않는다(5분마다 같은 제안이 쌓이지 않게)."""
+    raw = json.dumps([(a["kind"], a["key"], a["detail"]) for a in acts], ensure_ascii=False, sort_keys=True)
+    return hashlib.sha1(raw.encode()).hexdigest()
+
+
+def run_shadow(*, blocks_db, things_db, sync_db, log_path, days=14, use_cal=True, now=None) -> dict:
+    from app.common import KST
+    now = now or datetime.now(KST)
+    ledger = Ledger(sync_db, readonly=True)   # 그림자 모드는 장부도 고치지 않는다
+    links = ledger.links()
+    things, slots, events = collect(blocks_db=blocks_db, things_db=things_db, links=links, days=days,
+                                    use_cal=use_cal, now=now)
     acts = diff(links, things, slots, events, now)
     stamp = now.isoformat(timespec="seconds")
-    Path(log_path).parent.mkdir(parents=True, exist_ok=True)
-    with open(log_path, "a", encoding="utf-8") as f:
-        for a in acts:
-            f.write(json.dumps({"at": stamp, "mode": "shadow", **a}, ensure_ascii=False) + "\n")
     counts: dict[str, int] = {}
     for a in acts:
         counts[a["kind"]] = counts.get(a["kind"], 0) + 1
-    return {"at": stamp, "things": len(things), "slots": len(slots), "events": len(events),
-            "free": len(free_slots(slots, events, now)), "actions": len(acts), "by_kind": counts,
-            "approval": sum(a["needs_approval"] for a in acts), "log": str(log_path), "sample": acts[:5]}
+    summary = {"at": stamp, "things": len(things), "slots": len(slots), "events": len(events),
+               "free": len(free_slots(slots, events, now)), "actions": len(acts), "by_kind": counts,
+               "approval": sum(a["needs_approval"] for a in acts), "forbid_weekday": sorted(_forbid)}
+    log_path = Path(log_path)
+    log_path.parent.mkdir(parents=True, exist_ok=True)
+    latest = log_path.with_name(log_path.stem + "_latest.json")   # 표시용(gtd_daily·sixblock.py 가 읽음)
+    digest = actions_digest(acts)
+    prev = None
+    try:
+        prev = json.loads(latest.read_text(encoding="utf-8")).get("digest")
+    except (OSError, ValueError):
+        pass
+    changed = digest != prev
+    if changed:
+        _rotate(log_path)
+        with open(log_path, "a", encoding="utf-8") as f:
+            f.write(json.dumps({"at": stamp, "mode": "shadow", "summary": summary}, ensure_ascii=False) + "\n")
+            for a in acts:
+                f.write(json.dumps({"at": stamp, "mode": "shadow", **a}, ensure_ascii=False) + "\n")
+    tmp = latest.with_suffix(".tmp")
+    tmp.write_text(json.dumps({**summary, "digest": digest, "actions": acts}, ensure_ascii=False), encoding="utf-8")
+    os.replace(tmp, latest)   # 읽는 쪽이 반쯤 쓴 파일을 보지 않게 통째로 바꾼다
+    return {**summary, "logged": changed, "log": str(log_path), "sample": acts[:5]}
 
 
 def _load_env(path: str):
