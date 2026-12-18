@@ -6106,3 +6106,27 @@
         if (more && !more.contains(e.target)) more.open = false;
     });
 })();
+
+// 주간 요일 칩: 옆으로 넘기는 요일 칸(좁은 세로 화면)에서 누른 날로 이동하고, 지금 보이는 날을 칩에 표시한다.
+(() => {
+    const grid = document.querySelector('.week-grid');
+    const chips = [...document.querySelectorAll('.wk-daychip')];
+    if (!grid || !chips.length) return;
+    const cols = [...grid.querySelectorAll(':scope > .day-col')];
+    const go = (i, smooth) => {
+        const c = cols[i];
+        if (c) grid.scrollTo({ left: c.offsetLeft - grid.offsetLeft, behavior: smooth ? 'smooth' : 'auto' });
+    };
+    const mark = () => {
+        const x = grid.scrollLeft + 4;
+        let cur = 0;
+        cols.forEach((c, i) => { if (c.offsetLeft - grid.offsetLeft <= x) cur = i; });
+        chips.forEach((b, i) => b.classList.toggle('is-on', i === cur));
+    };
+    chips.forEach((b) => b.addEventListener('click', () => go(Number(b.dataset.idx), true)));
+    grid.addEventListener('scroll', () => window.requestAnimationFrame(mark), { passive: true });
+    // 처음 열 때는 오늘로 맞춘다(옆으로 넘기는 배치일 때만 실제로 움직인다)
+    const t = chips.findIndex((b) => b.classList.contains('is-today'));
+    if (grid.scrollWidth > grid.clientWidth + 4) go(t >= 0 ? t : 0, false);
+    mark();
+})();
