@@ -2558,3 +2558,60 @@ main.main-week, main.main-plan { max-width: 1640px; }
 /* 한 일이 계획과 다를 때 칸 안에 같이 보이는 줄 */
 .slot-do-wrap { flex-wrap: wrap; }
 .slot-did-note { flex-basis: 100%; font-size: 11px; color: var(--success); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+
+/* === 폰·태블릿 개편 (2026-12, mobile-redesign) ===========================
+   폰(640px 이하): 위 탭 대신 아래 탭바, 포모도로는 상단바 안 작은 원.
+   태블릿(641~1180px): 주 메뉴를 왼쪽 세로 레일로. 그보다 넓으면 지금 모양 그대로. */
+.tabbar { display: none; }
+.topbar { padding-top: env(safe-area-inset-top); }
+
+/* 포모도로: 980px 미만에서도 상단바 안 작은 원으로 둔다(전에는 화면 왼쪽 아래에 떠서 내용을 가렸다) */
+@media (max-width: 979px) {
+    .topbar-right .pomo { position: relative; inset: auto; z-index: 1; }
+    .topbar-right .pomo-dial { width: 40px; height: 40px; box-shadow: none; opacity: 1; }
+    .topbar-right .pomo-time { font-size: 11px; }
+    .topbar-right .pomo-phase { font-size: 8px; letter-spacing: .03em; }
+    .topbar-right .pomo-controls { top: calc(100% + 5px); right: 0; bottom: auto; left: auto; width: 176px; }
+    body { padding-bottom: 24px; }
+}
+
+@media (max-width: 640px) {
+    .topnav { display: none; }
+    .tabbar {
+        display: flex; position: fixed; left: 0; right: 0; bottom: 0; z-index: 30;
+        background: var(--surface); border-top: 1px solid var(--border);
+        padding: 0 env(safe-area-inset-right) env(safe-area-inset-bottom) env(safe-area-inset-left);
+    }
+    .tabbar > a, .tabbar-more > summary {
+        flex: 1; display: flex; flex-direction: column; align-items: center; justify-content: center; gap: 2px;
+        min-height: 54px; font-size: 11px; font-weight: 600; color: var(--text-muted); list-style: none; cursor: pointer;
+    }
+    .tabbar-more { flex: 1; display: flex; position: relative; }
+    .tabbar-more > summary::-webkit-details-marker { display: none; }
+    .tabbar svg { width: 22px; height: 22px; fill: none; stroke: currentColor; stroke-width: 2; stroke-linecap: round; stroke-linejoin: round; }
+    .tabbar > a.is-active, .tabbar-more.is-active > summary { color: var(--accent); }
+    .tabbar-sheet {
+        position: absolute; right: 8px; bottom: calc(100% + 8px); min-width: 168px;
+        display: flex; flex-direction: column; padding: 6px;
+        background: var(--surface); border: 1px solid var(--border-strong); border-radius: var(--r-md); box-shadow: var(--sh-3);
+    }
+    .tabbar-sheet a { display: flex; align-items: center; min-height: 44px; padding: 0 14px; border-radius: var(--r-sm); color: var(--text); font-size: 15px; }
+    .tabbar-sheet a:active { background: var(--surface-3); }
+    body { padding-bottom: calc(72px + env(safe-area-inset-bottom)); }
+    /* 입력칸에 쓰는 동안(키보드가 떠 있는 동안)은 탭바를 숨긴다 — app.js 가 kb-open 을 붙인다 */
+    body.kb-open { padding-bottom: 24px; }
+    body.kb-open .tabbar { display: none; }
+    .toast { bottom: calc(80px + env(safe-area-inset-bottom)); }
+}
+
+@media (min-width: 641px) and (max-width: 1180px) {
+    .topnav {
+        position: fixed; left: 0; top: 0; bottom: 0; z-index: 19; width: 84px; box-sizing: border-box;
+        flex-direction: column; justify-content: flex-start; align-items: center; gap: 6px;
+        padding: calc(14px + env(safe-area-inset-top)) 8px 16px calc(8px + env(safe-area-inset-left));
+        border-radius: 0; background: var(--surface); border-right: 1px solid var(--border);
+    }
+    .topnav a { width: 68px; min-height: 52px; padding: 0; display: flex; align-items: center; justify-content: center; border-radius: 14px; font-size: 13px; }
+    .topnav a.is-active { background: var(--accent-soft); box-shadow: none; }
+    body { padding-left: 84px; }
+}

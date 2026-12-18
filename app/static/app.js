@@ -6088,3 +6088,21 @@
         document.addEventListener('touchstart', unlock, { passive: true });
     });
 })();
+
+// 폰 아래 탭바 보조: 입력칸에 쓰는 동안 탭바를 숨기고(키보드 위로 떠서 칸을 가리지 않게),
+// '더보기' 시트는 바깥을 누르면 닫는다.
+(() => {
+    const phone = window.matchMedia('(max-width: 640px)');
+    const isField = (el) => !!(el && el.matches &&
+        el.matches('input:not([type=checkbox]):not([type=radio]):not([type=button]):not([type=submit]), textarea, select, [contenteditable="true"]'));
+    document.addEventListener('focusin', (e) => {
+        if (phone.matches && isField(e.target)) document.body.classList.add('kb-open');
+    });
+    document.addEventListener('focusout', () => {
+        setTimeout(() => { if (!isField(document.activeElement)) document.body.classList.remove('kb-open'); }, 60);
+    });
+    document.addEventListener('click', (e) => {
+        const more = document.querySelector('.tabbar-more[open]');
+        if (more && !more.contains(e.target)) more.open = false;
+    });
+})();
