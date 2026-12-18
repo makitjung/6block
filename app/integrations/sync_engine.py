@@ -1,5 +1,5 @@
 # Things3·6블록·구글 캘린더를 연결 장부와 견줘 바뀐 쪽만 골라 '할 행동'을 만드는 동기화 엔진(1단계 그림자 모드: 쓰기 없음)
-"""세 쪽을 6블록 중심으로 잇는다(2026-12-18 매킷 승인 A안, 1단계).
+"""세 쪽을 6블록 중심으로 잇는다(2026-12-18 매킷 승인 A안). 실제 쓰기는 sync_apply.py(2단계, 기본 꺼짐).
 
 원칙
 1. 사람이 직접 고친 변경을 다른 쪽에 따라 맞추는 일(칸 이동 → Things 날짜, Things 제목 → 칸 글)은
@@ -653,10 +653,14 @@ def main(argv=None):
     p.add_argument("--days", type=int, default=14)
     p.add_argument("--no-cal", action="store_true")
     p.add_argument("--now", help="시험용 기준 시각(ISO, KST)")
+    p.add_argument("--apply", action="store_true",
+                   help=f"2단계 실제 쓰기(환경값 SIXBLOCK_SYNC_WRITE=1 도 있어야 함, 기본 꺼짐)")
+    p.add_argument("--base-url", default="http://127.0.0.1:8000", help="--apply 때 6블록 서버 주소")
+    p.add_argument("--fake-things", action="store_true", help="시험용: Things 쓰기를 가짜로")
     p.add_argument("--quiet", action="store_true", help="화면 출력 없이(launchd 용, out 로그가 쌓이지 않게)")
     a = p.parse_args(argv)
-    if not a.shadow or not a.once:
-        print("1단계에서는 --shadow --once 로만 돈다(쓰기 모드는 아직 없다)", file=sys.stderr)
+    if a.shadow == a.apply or not a.once:
+        print("--shadow 또는 --apply 중 하나와 --once 로 돈다", file=sys.stderr)
         return 2
     if a.env:
         _load_env(os.path.expanduser(a.env))
@@ -667,8 +671,17 @@ def main(argv=None):
     if not things_db:
         print("Things DB 를 찾지 못함", file=sys.stderr)
         return 1
-    res = run_shadow(blocks_db=a.blocks_db or config.DB_PATH, things_db=things_db, sync_db=a.sync_db,
-                     log_path=a.log, days=a.days, use_cal=not a.no_cal, now=now)
+    if a.apply:
+        from app.integrations import sync_apply
+        if not sync_apply.write_enabled():
+            print(f"쓰기가 꺼져 있다({sync_apply.WRITE_ENV}=1 이 아님)", file=sys.stderr)
+            return 3
+        res = sync_apply.run_apply(blocks_db=a.blocks_db or config.DB_PATH, things_db=things_db,
+                                   sync_db=a.sync_db, base_url=a.base_url, days=a.days, use_cal=not a.no_cal,
+                                   now=now, things_writer=sync_apply.FakeThings() if a.fake_things else None)
+    else:
+        res = run_shadow(blocks_db=a.blocks_db or config.DB_PATH, things_db=things_db, sync_db=a.sync_db,
+                         log_path=a.log, days=a.days, use_cal=not a.no_cal, now=now)
     if not a.quiet:
         print(json.dumps(res, ensure_ascii=False, indent=1))
     return 0
