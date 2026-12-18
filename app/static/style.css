@@ -2663,3 +2663,10 @@ main.main-week, main.main-plan { max-width: 1640px; }
     .pm-fill { display: block; height: 100%; background: var(--gt-tone); }
     .pm-today { position: absolute; top: -3px; bottom: -3px; width: 2px; background: var(--now-line); }
 }
+
+/* 분석(폰 390px): KPI 두 칸이 글자 폭 때문에 16px 넘치던 것 */
+@media (max-width: 640px) {
+    .an-kpi { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+    .kpi { min-width: 0; }
+}
+@media (max-width: 640px) { .sg-actions button { min-height: 44px; padding-inline: 16px; } }
