@@ -90,6 +90,10 @@ def test_btag_pins_block_and_weekday_work_block_forbidden():
     slots = day("2026-12-19")
     acts = se.diff([], {"T1": task(btag="B3")}, slots, [], NOW)   # 토요일 B3 는 허용
     assert {p["slot"].split("/")[1] for p in acts[0]["detail"]["slots"]} == {"B3"}
+    # 평일 날짜의 B3 태그: 평일 B3 은 못 쓰고, 찾는 기간 안 주말 B3 으로 간다
+    acts = se.diff([], {"T1": task(d="2026-12-18", btag="B3")}, day("2026-12-18") + day("2026-12-19"), [], NOW)
+    assert acts[0]["detail"]["slots"][0]["slot"] == "2026-12-19/B3/1"
+    # 주말 칸도 없으면 forbidden
     acts = se.diff([], {"T1": task(d="2026-12-18", btag="B3")}, day("2026-12-18"), [], NOW)
     assert kinds(acts) == ["forbidden"]
 
@@ -264,3 +268,37 @@ def test_read_slots_positions(tmp_path):
 
 def test_cli_refuses_without_shadow(capsys):
     assert se.main(["--once"]) == 2
+
+
+def _cal_link(slots, evtime):
+    row = {"link_id": 2, "things_uuid": None, "gcal_event_id": "u9@2026-12-19", "origin": "gcal", "blocked": 0}
+    row.update(se.snapshot(None, []))
+    row.update({"fp_title": "세금 신고", "fp_slots": json.dumps(["2026-12-19/B5/1"]), "fp_evtime": evtime})
+    return row
+
+
+def test_calendar_move_respects_allowed_slots():
+    """캘린더 일정이 평일로 옮겨져도 새 자리는 허용 칸(평일 B2~B4 아님)에서만 고른다."""
+    ev = [{"date": "2026-12-19", "all_day": False, "start": "10:00", "end": "11:00", "title": "할: 세금 신고",
+           "uid": "u9"}]
+    link = _cal_link(day("2026-12-19"), "2026-12-19 09:00-10:00")
+    acts = se.diff([link], {}, day("2026-12-19"), ev, NOW)
+    assert kinds(acts) == ["slot_move"]
+    assert all(se.allowed({"date": p["slot"].split("/")[0], "label": p["slot"].split("/")[1],
+                           "pos": int(p["slot"].split("/")[2])}) for p in acts[0]["detail"]["new"])
+
+
+def test_linked_event_does_not_conflict_with_itself():
+    ev = [{"date": "2026-12-19", "all_day": False, "start": "18:50", "end": "19:20", "title": "할: 세금 신고",
+           "uid": "u9"}]
+    slots = day("2026-12-19")
+    link = _cal_link(slots, "2026-12-19 18:50-19:20")
+    assert se.diff([link], {}, slots, ev, NOW) == []
+
+
+def test_broken_ledger_row_does_not_stop_others():
+    t = task(d="2026-12-19")
+    slots = day("2026-12-19", filled={"B5/1": "보고서"}, things={"B5/1": "T1"})
+    bad = dict(_linked(t, slots), things_uuid="BAD", fp_slots="{망가짐")
+    acts = se.diff([bad, _linked(t, slots)], {"T1": t, "BAD": task("BAD")}, slots, [], NOW)
+    assert kinds(acts) == ["error"]

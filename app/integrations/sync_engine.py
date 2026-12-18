@@ -8,6 +8,8 @@
    다른 쪽만 '바뀐 쪽'으로 본다. 내가 쓴 결과를 다시 읽어도 장부와 같으니 행동이 생기지 않는다(에코 차단).
 3. 양쪽이 다 바뀌면 필드별로 이긴다. 시간·칸 = 6블록, 제목·완료 = Things, 약속 시각 = 캘린더.
 4. 같은 항목에 10분 안에 행동이 3번 넘게 생기면 차단(blocked)하고 사람에게 넘긴다.
+   세는 일(Ledger.note_action)은 실제로 쓰는 2단계 실행기가 행동을 반영할 때마다 부른다. 그림자 모드는
+   반영하지 않아 같은 행동이 매번 다시 나오므로 세지 않는다. diff 는 차단 표시만 존중한다.
 5. 배치는 지침의 허용 칸만 쓴다. 평일은 B1 둘째 칸과 B5·B6, 주말은 B1~B6, 비어 있는 칸만,
    지나간 칸과 캘린더 시간 약속에 겹치는 칸은 뺀다. 평일 B2~B4 는 어떤 경우에도 쓰지 않는다.
 
@@ -398,80 +400,97 @@ def diff(links: list[dict], things: dict[str, dict], slots: list[dict], events: 
 
     # 1) 장부에 있는 연결: 바뀐 쪽 찾기
     for l in links:
-        key = l["things_uuid"] or l["gcal_event_id"]
-        if l["blocked"]:
-            acts.append(_act("blocked", key, l["fp_title"], approval=True,
-                             reason="10분 안에 여러 번 오가 차단됨. 사람이 확인할 때까지 건드리지 않는다"))
-            continue
-        t = things.get(l["things_uuid"]) if l["things_uuid"] else None
-        cur = by_things.get(l["things_uuid"], []) if l["things_uuid"] else []
-        now_fp = snapshot(t, cur)
-        old_slots, new_slots = json.loads(l["fp_slots"] or "[]"), json.loads(now_fp["fp_slots"])
+        try:
+            key = l["things_uuid"] or l["gcal_event_id"]
+            if l["blocked"]:
+                acts.append(_act("blocked", key, l["fp_title"], approval=True,
+                                 reason="10분 안에 여러 번 오가 차단됨. 사람이 확인할 때까지 건드리지 않는다"))
+                continue
+            t = things.get(l["things_uuid"]) if l["things_uuid"] else None
+            cur = by_things.get(l["things_uuid"], []) if l["things_uuid"] else []
+            now_fp = snapshot(t, cur)
+            old_slots, new_slots = json.loads(l["fp_slots"] or "[]"), json.loads(now_fp["fp_slots"])
 
-        if l["things_uuid"] and (t is None or t["gone"]):
-            acts.append(_act("unlink", key, l["fp_title"], approval=False,
-                             reason="Things 에서 지워짐·취소됨. 칸 글은 두고 연결만 푼다", slots=new_slots))
-            continue
-        if l["things_uuid"] and not cur and old_slots:
-            acts.append(_act("unlink", key, t["title"], approval=False,
-                             reason="6블록에서 칸을 비워 연결이 끊김. Things 는 그대로 둔다", slots=old_slots))
-            continue
+            if l["things_uuid"] and (t is None or t["gone"]):
+                acts.append(_act("unlink", key, l["fp_title"], approval=False,
+                                 reason="Things 에서 지워짐·취소됨. 칸 글은 두고 연결만 푼다", slots=new_slots))
+                continue
+            if l["things_uuid"] and not cur and old_slots:
+                acts.append(_act("unlink", key, t["title"], approval=False,
+                                 reason="6블록에서 칸을 비워 연결이 끊김. Things 는 그대로 둔다", slots=old_slots))
+                continue
 
-        # 제목: Things 쪽만 따른다(칸 글은 체크리스트 조각일 수 있어 거꾸로 보내지 않는다)
-        if t and t["title"] != l["fp_title"]:
-            acts.append(_act("slot_retitle", key, t["title"], approval=False,
-                             reason="Things 제목이 바뀜(제목은 Things 우선)", old=l["fp_title"], slots=new_slots))
+            # 제목: Things 쪽만 따른다(칸 글은 체크리스트 조각일 수 있어 거꾸로 보내지 않는다)
+            if t and t["title"] != l["fp_title"]:
+                acts.append(_act("slot_retitle", key, t["title"], approval=False,
+                                 reason="Things 제목이 바뀜(제목은 Things 우선)", old=l["fp_title"], slots=new_slots))
 
-        # 칸·날짜: 양쪽이 다 바뀌면 6블록이 이긴다
-        things_moved = t and (t["date"] != l["fp_tdate"] or t["btag"] != l["fp_btag"])
-        slot_moved = new_slots != old_slots
-        if slot_moved:
-            first = new_slots[0] if new_slots else None
-            want_date, want_tag = (first.split("/")[0], first.split("/")[1]) if first else (None, None)
-            if t and (t["date"] != want_date or (t["btag"] and t["btag"] != want_tag)):
-                acts.append(_act("things_set_when", key, t["title"], approval=False,
-                                 reason=("양쪽이 다 바뀜, 칸은 6블록 우선" if things_moved else "6블록에서 칸을 옮김"),
-                                 date=want_date, btag=want_tag if t["btag"] else "", slots=new_slots))
-        elif things_moved:
-            moved = dict(t)
-            first_day = max(t["date"] or today, today)
-            plan = plan_placement(moved, free, first_day, taken)
-            if plan:
-                taken.update(p["slot"] for p in plan)
-                acts.append(_act("slot_move", key, t["title"], approval=False,
-                                 reason="Things 날짜·블록 태그가 바뀜", old=old_slots, new=plan))
-            else:
-                acts.append(_act("unplaceable", key, t["title"], approval=True,
-                                 reason="Things 날짜가 바뀌었지만 옮길 빈 허용 칸이 없음", date=t["date"]))
+            # 칸·날짜: 양쪽이 다 바뀌면 6블록이 이긴다
+            things_moved = t and (t["date"] != l["fp_tdate"] or t["btag"] != l["fp_btag"])
+            slot_moved = new_slots != old_slots
+            if slot_moved:
+                first = new_slots[0] if new_slots else None
+                want_date, want_tag = (first.split("/")[0], first.split("/")[1]) if first else (None, None)
+                if t and (t["date"] != want_date or (t["btag"] and t["btag"] != want_tag)):
+                    acts.append(_act("things_set_when", key, t["title"], approval=False,
+                                     reason=("양쪽이 다 바뀜, 칸은 6블록 우선" if things_moved else "6블록에서 칸을 옮김"),
+                                     date=want_date, btag=want_tag if t["btag"] else "", slots=new_slots))
+            elif things_moved:
+                moved = dict(t)
+                first_day = max(t["date"] or today, today)
+                plan = plan_placement(moved, free, first_day, taken)
+                if plan:
+                    taken.update(p["slot"] for p in plan)
+                    acts.append(_act("slot_move", key, t["title"], approval=False,
+                                     reason="Things 날짜·블록 태그가 바뀜", old=old_slots, new=plan))
+                else:
+                    acts.append(_act("unplaceable", key, t["title"], approval=True,
+                                     reason="Things 날짜가 바뀌었지만 옮길 빈 허용 칸이 없음", date=t["date"]))
 
-        # 완료: 양쪽이 다르게 바뀌면 Things 우선
-        if t and cur:
-            t_changed = int(t["done"]) != (l["fp_done"] or 0)
-            s_changed = now_fp["fp_slot_done"] != (l["fp_slot_done"] or 0)
-            if t_changed and (not s_changed or now_fp["fp_slot_done"] != int(t["done"])):
-                acts.append(_act("slot_done", key, t["title"], approval=False,
-                                 reason="Things 완료 상태가 바뀜(완료는 Things 우선)", done=t["done"], slots=new_slots))
-            elif s_changed and not t_changed:
-                acts.append(_act("things_done", key, t["title"], approval=False,
-                                 reason="6블록 칸 완료가 바뀜", done=bool(now_fp["fp_slot_done"])))
+            # 완료: 양쪽이 다르게 바뀌면 Things 우선
+            if t and cur:
+                t_changed = int(t["done"]) != (l["fp_done"] or 0)
+                s_changed = now_fp["fp_slot_done"] != (l["fp_slot_done"] or 0)
+                if t_changed and (not s_changed or now_fp["fp_slot_done"] != int(t["done"])):
+                    acts.append(_act("slot_done", key, t["title"], approval=False,
+                                     reason="Things 완료 상태가 바뀜(완료는 Things 우선)", done=t["done"], slots=new_slots))
+                elif s_changed and not t_changed:
+                    acts.append(_act("things_done", key, t["title"], approval=False,
+                                     reason="6블록 칸 완료가 바뀜", done=bool(now_fp["fp_slot_done"])))
 
-        # 약속과 겹침: 약속(캘린더)이 이기고, 칸은 다른 자리로 옮기자고 제안
-        for k in new_slots:
-            s = next(x for x in cur if slot_key(x) == k)
-            a, b = _min(s["start"]), _min(s["end"])
-            if any(a < be and bs < b for bs, be in busy.get(s["date"], [])):
-                acts.append(_act("cal_conflict", key, t["title"] if t else l["fp_title"], approval=True,
-                                 reason="이 칸이 캘린더 시간 약속과 겹침(약속 우선) → 다른 칸으로 옮기자는 제안",
-                                 slot=k))
+            # 약속과 겹침: 약속(캘린더)이 이기고, 칸은 다른 자리로 옮기자고 제안(이어진 일정 자신은 빼고 본다)
+            own_busy = (_busy([e for e in events if event_uid(e) != l["gcal_event_id"]])
+                        if l["gcal_event_id"] else busy)
+            for k in new_slots:
+                s = next(x for x in cur if slot_key(x) == k)
+                a, b = _min(s["start"]), _min(s["end"])
+                if any(a < be and bs < b for bs, be in own_busy.get(s["date"], [])):
+                    acts.append(_act("cal_conflict", key, t["title"] if t else l["fp_title"], approval=True,
+                                     reason="이 칸이 캘린더 시간 약속과 겹침(약속 우선) → 다른 칸으로 옮기자는 제안",
+                                     slot=k))
 
-        # 캘린더에서 온 연결: 일정 시각이 바뀌면 캘린더가 이긴다
-        if l["gcal_event_id"]:
-            e = ev_by_uid.get(l["gcal_event_id"])
-            if e is None:
-                acts.append(_act("unlink", key, l["fp_title"], approval=False, reason="캘린더 일정이 사라짐"))
-            elif _evtime(e) != l["fp_evtime"]:
-                acts.append(_act("slot_move", key, e["title"], approval=False,
-                                 reason="캘린더 일정 시각이 바뀜(약속 우선)", old=l["fp_evtime"], new=_evtime(e)))
+            # 캘린더에서 온 연결: 일정 시각이 바뀌면 캘린더가 이긴다
+            if l["gcal_event_id"]:
+                e = ev_by_uid.get(l["gcal_event_id"])
+                if e is None:
+                    acts.append(_act("unlink", key, l["fp_title"], approval=False, reason="캘린더 일정이 사라짐"))
+                elif _evtime(e) != l["fp_evtime"]:
+                    # 새 자리도 허용 칸·빈 칸 규칙을 그대로 지킨다. 자리가 없으면 사람에게 넘긴다
+                    fake = {"title": l["fp_title"] or e["title"], "checklist": [], "btag": "",
+                            "slots_needed": max(1, len(json.loads(l["fp_slots"] or "[]")))}
+                    plan = plan_placement(fake, free, max(e["date"], today), taken)
+                    if plan:
+                        taken.update(p["slot"] for p in plan)
+                        acts.append(_act("slot_move", key, e["title"], approval=False,
+                                         reason="캘린더 일정 시각이 바뀜(약속 우선)", old=l["fp_evtime"],
+                                         new=plan, evtime=_evtime(e)))
+                    else:
+                        acts.append(_act("unplaceable", key, e["title"], approval=True,
+                                         reason="캘린더 일정이 옮겨졌지만 새 날짜 근처에 빈 허용 칸이 없음",
+                                         evtime=_evtime(e)))
+        except Exception as ex:   # 장부 한 줄이 망가져도 다른 연결은 계속 본다
+            acts.append(_act("error", l.get("things_uuid") or l.get("gcal_event_id"), l.get("fp_title"),
+                             approval=True, reason=f"장부 비교 중 오류: {type(ex).__name__}: {ex}"))
 
     # 2) 6블록에 꽂혀 있지만 장부에 없는 연결: 장부에 처음 적기
     for uuid, cur in by_things.items():
@@ -485,10 +504,6 @@ def diff(links: list[dict], things: dict[str, dict], slots: list[dict], events: 
     for uuid, t in sorted(things.items(), key=lambda kv: (kv[1]["date"] or "", kv[1]["title"])):
         if uuid in linked_uuids or uuid in by_things or t["done"] or t["gone"] or not t["date"]:
             continue
-        if t["btag"] in WORK and t["date"] and date.fromisoformat(max(t["date"], today)).weekday() < 5:
-            acts.append(_act("forbidden", uuid, t["title"], approval=True,
-                             reason=f"{t['btag']} 태그는 평일 근무 블록이라 배치하지 않음", date=t["date"]))
-            continue
         first_day = max(t["date"], today)
         plan = plan_placement(t, free, first_day, taken)
         if plan:
@@ -497,6 +512,11 @@ def diff(links: list[dict], things: dict[str, dict], slots: list[dict], events: 
                              reason=("Things 체크리스트로 쪼갬" if t["checklist"] else
                                      f"{len(plan)}칸 필요(태그 {t['slots_needed'] or '없음→1칸'})"),
                              date=t["date"], slots=plan))
+        elif t["btag"] in WORK:
+            # 평일 B2~B4 는 허용 칸에서 빠지므로, 찾는 기간 안 주말의 같은 블록에도 자리가 없으면 여기로 온다
+            acts.append(_act("forbidden", uuid, t["title"], approval=True,
+                             reason=f"{t['btag']} 태그: 평일은 근무 블록이라 못 쓰고 주말 {t['btag']}에도 빈 칸이 없음",
+                             date=t["date"]))
         else:
             acts.append(_act("unplaceable", uuid, t["title"], approval=True,
                              reason=f"{first_day}부터 {SEARCH_DAYS}일 안에 빈 허용 칸이 모자람", date=t["date"]))
