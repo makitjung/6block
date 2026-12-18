@@ -100,10 +100,10 @@
         <details class="tabbar-more{% if active in ['reflect', 'settings', 'analytics', 'data'] %} is-active{% endif %}">
             <summary><svg viewBox="0 0 24 24" aria-hidden="true"><circle cx="5" cy="12" r="1.5"/><circle cx="12" cy="12" r="1.5"/><circle cx="19" cy="12" r="1.5"/></svg>더보기</summary>
             <div class="tabbar-sheet">
-                <a href="/reflect">고결감</a>
-                <a href="/analytics">분석·검색</a>
-                <a href="/data">데이터</a>
-                <a href="/settings">설정</a>
+                <a href="/reflect"{% if active == 'reflect' %} aria-current="page"{% endif %}>고결감</a>
+                <a href="/analytics"{% if active == 'analytics' %} aria-current="page"{% endif %}>분석·검색</a>
+                <a href="/data"{% if active == 'data' %} aria-current="page"{% endif %}>데이터</a>
+                <a href="/settings"{% if active == 'settings' %} aria-current="page"{% endif %}>설정</a>
             </div>
         </details>
     </nav>

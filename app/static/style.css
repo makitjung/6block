@@ -2670,3 +2670,7 @@ main.main-week, main.main-plan { max-width: 1640px; }
     .kpi { min-width: 0; }
 }
 @media (max-width: 640px) { .sg-actions button { min-height: 44px; padding-inline: 16px; } }
+/* 320px 대 작은 폰: 요일 칩 7개가 44px 아래로 줄지 않게, 칩 줄만 옆으로 민다 */
+@media (max-width: 360px) and (orientation: portrait) {
+    .wk-daychips { grid-template-columns: repeat(7, 44px); overflow-x: auto; scrollbar-width: none; }
+}

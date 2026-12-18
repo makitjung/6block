@@ -6098,9 +6098,12 @@
     document.addEventListener('focusin', (e) => {
         if (phone.matches && isField(e.target)) document.body.classList.add('kb-open');
     });
-    document.addEventListener('focusout', () => {
-        setTimeout(() => { if (!isField(document.activeElement)) document.body.classList.remove('kb-open'); }, 60);
-    });
+    const sync = () => {
+        document.body.classList.toggle('kb-open', phone.matches && isField(document.activeElement));
+    };
+    document.addEventListener('focusout', () => setTimeout(sync, 60));
+    // 폰 폭을 넘었다 돌아오는 회전·창 크기 변화에도 실제 포커스 기준으로 다시 맞춘다
+    phone.addEventListener('change', sync);
     document.addEventListener('click', (e) => {
         const more = document.querySelector('.tabbar-more[open]');
         if (more && !more.contains(e.target)) more.open = false;
@@ -6121,10 +6124,18 @@
         const x = grid.scrollLeft + 4;
         let cur = 0;
         cols.forEach((c, i) => { if (c.offsetLeft - grid.offsetLeft <= x) cur = i; });
-        chips.forEach((b, i) => b.classList.toggle('is-on', i === cur));
+        chips.forEach((b, i) => {
+            b.classList.toggle('is-on', i === cur);
+            b.setAttribute('aria-pressed', String(i === cur));
+        });
     };
     chips.forEach((b) => b.addEventListener('click', () => go(Number(b.dataset.idx), true)));
-    grid.addEventListener('scroll', () => window.requestAnimationFrame(mark), { passive: true });
+    let queued = false;   // 빠르게 밀 때 한 프레임에 한 번만 계산한다
+    grid.addEventListener('scroll', () => {
+        if (queued) return;
+        queued = true;
+        window.requestAnimationFrame(() => { queued = false; mark(); });
+    }, { passive: true });
     // 처음 열 때는 오늘로 맞춘다(옆으로 넘기는 배치일 때만 실제로 움직인다)
     const t = chips.findIndex((b) => b.classList.contains('is-today'));
     if (grid.scrollWidth > grid.clientWidth + 4) go(t >= 0 ? t : 0, false);
