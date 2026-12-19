@@ -6122,14 +6122,36 @@
     };
     const mark = () => {
         const x = grid.scrollLeft + 4;
-        let cur = 0;
-        cols.forEach((c, i) => { if (c.offsetLeft - grid.offsetLeft <= x) cur = i; });
+        lead = 0;
+        cols.forEach((c, i) => { if (c.offsetLeft - grid.offsetLeft <= x) lead = i; });
+        // 끝까지 밀었으면 마지막 날로 표시한다(마지막 칸은 왼쪽 끝까지 올 수 없다)
+        atEnd = grid.scrollWidth > grid.clientWidth + 4 && grid.scrollLeft >= grid.scrollWidth - grid.clientWidth - 2;
+        cur = atEnd ? cols.length - 1 : lead;
         chips.forEach((b, i) => {
             b.classList.toggle('is-on', i === cur);
             b.setAttribute('aria-pressed', String(i === cur));
         });
+        steps.forEach((s) => { s.disabled = Number(s.dataset.step) < 0 ? grid.scrollLeft <= 2 : atEnd || lead >= cols.length - 1; });
+        // 칩 줄이 옆으로 밀리는 폭이면, 지금 날 칩이 보이게 칩 줄만 민다(페이지는 움직이지 않는다)
+        const on = chips[cur];
+        if (row && on && row.scrollWidth > row.clientWidth + 2) {
+            const l = on.offsetLeft - row.offsetLeft;
+            if (l < row.scrollLeft || l + on.offsetWidth > row.scrollLeft + row.clientWidth) row.scrollLeft = l - (row.clientWidth - on.offsetWidth) / 2;
+        }
     };
+    const row = document.querySelector('.wk-daychips');
+    const steps = [...document.querySelectorAll('.wk-daystep')];
+    let cur = 0, lead = 0, atEnd = false;   // cur: 표시할 날, lead: 왼쪽 끝에 보이는 날
     chips.forEach((b) => b.addEventListener('click', () => go(Number(b.dataset.idx), true)));
+    // 이전: 지금 보이는 왼쪽 끝보다 앞에서 시작하는 마지막 날, 다음: 그 뒤에서 시작하는 첫 날
+    const left = (c) => c.offsetLeft - grid.offsetLeft;
+    steps.forEach((s) => s.addEventListener('click', () => {
+        const x = grid.scrollLeft;
+        const i = Number(s.dataset.step) < 0
+            ? cols.findLastIndex((c) => left(c) < x - 4)
+            : cols.findIndex((c) => left(c) > x + 4);
+        if (i >= 0) go(i, true);
+    }));
     let queued = false;   // 빠르게 밀 때 한 프레임에 한 번만 계산한다
     grid.addEventListener('scroll', () => {
         if (queued) return;

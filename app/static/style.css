@@ -2618,7 +2618,7 @@ main.main-week, main.main-plan { max-width: 1640px; }
 
 /* 주간: 좁은 세로 화면에서는 7일을 한 줄로 세로로 늘어놓지 않고, 옆으로 밀어 넘기는 칸으로 둔다.
    아이패드 세로(641~900px)는 3일, 폰은 하루(+다음 날 조금). 블록 행은 subgrid 로 계속 맞춘다. */
-.wk-daychips { display: none; }
+.wk-daynav { display: none; }
 @media (max-width: 900px) and (orientation: portrait) {
     .week-grid {
         grid-template-columns: none; grid-auto-flow: column; grid-auto-columns: calc((100% - 16px) / 3);
@@ -2627,7 +2627,19 @@ main.main-week, main.main-plan { max-width: 1640px; }
     }
     .week-grid::-webkit-scrollbar { display: none; }
     .day-col { grid-template-rows: subgrid; grid-row: 1 / -1; scroll-snap-align: start; }
-    .wk-daychips { display: grid; grid-template-columns: repeat(7, minmax(0, 1fr)); gap: 4px; margin: 0 0 10px; }
+    /* 칩 줄 양끝에 이전·다음 날 버튼. 칩은 44px 아래로 줄지 않고, 모자라면 칩 줄만 옆으로 밀려 다음 칩이 잘려 보인다 */
+    .wk-daynav { display: grid; grid-template-columns: 44px minmax(0, 1fr) 44px; gap: 4px; align-items: stretch; margin: 0 0 10px; }
+    .wk-daystep {
+        min-height: 48px; padding: 0; border: 1px solid var(--border); border-radius: var(--r-sm);
+        background: var(--surface); color: var(--text); font-size: 22px; line-height: 1;
+    }
+    .wk-daystep:disabled { opacity: .35; }
+    .wk-daychips {
+        display: grid; grid-template-columns: repeat(7, minmax(44px, 1fr)); gap: 4px;
+        overflow-x: auto; scroll-snap-type: x proximity; scrollbar-width: none;
+    }
+    .wk-daychips::-webkit-scrollbar { display: none; }
+    .wk-daychip { scroll-snap-align: start; }
     .wk-daychip {
         display: flex; flex-direction: column; align-items: center; gap: 1px; min-height: 48px; padding: 4px 0;
         border: 1px solid var(--border); border-radius: var(--r-sm); background: var(--surface);
@@ -2670,10 +2682,6 @@ main.main-week, main.main-plan { max-width: 1640px; }
     .kpi { min-width: 0; }
 }
 @media (max-width: 640px) { .sg-actions button { min-height: 44px; padding-inline: 16px; } }
-/* 320px 대 작은 폰: 요일 칩 7개가 44px 아래로 줄지 않게, 칩 줄만 옆으로 민다 */
-@media (max-width: 360px) and (orientation: portrait) {
-    .wk-daychips { grid-template-columns: repeat(7, 44px); overflow-x: auto; scrollbar-width: none; }
-}
 /* 제안 탭 새 제안 건수 배지 */
 .nav-badge {
     display: inline-block; min-width: 18px; height: 18px; margin-left: 4px; padding: 0 5px;
