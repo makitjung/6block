@@ -96,7 +96,7 @@
         <summary class="pm-head">{{ grp.grouper }} <span class="pm-count">{{ grp.list | length }}개</span></summary>
         {% for b in grp.list %}
         <div class="pm-item{% if b.past %} is-past{% endif %}">
-            <div class="pm-top"><span class="pm-title">{% for t in b.path %}{{ t }} › {% endfor %}{{ b.title }}</span><span class="pm-range mono">{{ b.range_label }}{% if b.progress %} · {{ b.progress }}%{% endif %}</span></div>
+            <div class="pm-top"><span class="pm-title">{% for t in b.path %}{{ t }} › {% endfor %}{{ b.title }}</span><span class="pm-range mono">{{ b.range_label }}{% if b.progress %} · {{ b.progress }}%{% endif %}{% if not b.past %} · <span class="pm-dday{% if b.d_left <= 7 %} is-near{% endif %}">{% if b.d_left == 0 %}D-day{% else %}D-{{ b.d_left }}{% endif %}</span>{% endif %}</span></div>
             <div class="pm-track" aria-hidden="true">
                 <span class="pm-bar" style="left: {{ b.left }}%; width: {{ b.width }}%; --gt-tone: var(--tone-{{ b.tone }})"><span class="pm-fill" style="width: {{ b.progress }}%"></span></span>
                 {% if today_pct is not none %}<span class="pm-today" style="left: {{ today_pct }}%"></span>{% endif %}

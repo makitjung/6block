@@ -458,6 +458,7 @@ def _gantt_blocks(conn, areas, span_start: date, span_end: date,
         row["has_children"] = bool(children.get(it["id"]))
         row["days"] = (e - s).days + 1
         row["past"] = e < today        # 종료일이 지난 항목은 화면에서 기본으로 접는다
+        row["d_left"] = (e - today).days   # 마감까지 남은 날(폰 장기 목록의 D-n)
         row["hidden"] = bool(it["hidden"])
         row["masked"] = bool(it["masked"])   # 주간·오늘에서만 뺀 항목(간트에는 그대로 그린다)
         row["tone"] = tones.get(it["area_id"], "blue")

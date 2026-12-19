@@ -2707,3 +2707,6 @@ main.main-week, main.main-plan { max-width: 1640px; }
     .slot > .slot-play { grid-column: 5; grid-row: 1; }
     .slot > .slot-do-wrap { grid-column: 1 / -1; grid-row: 2; }
 }
+/* 폰 장기 목록: 마감 D-n, 7일 안이면 강조 */
+.pm-dday { font-weight: 600; }
+.pm-dday.is-near { color: var(--danger, #d93025); }
