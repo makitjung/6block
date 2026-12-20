@@ -15,6 +15,8 @@
             </select>
         </label>
         <button type="button" class="ghost-btn" id="gtd-reload" title="Things 에서 후보를 다시 읽습니다">↻ 후보</button>
+        {% set syn = sync_new_count() %}
+        <a class="gtd-synclink" href="/sync" title="연동 엔진이 낸 칸 배치안 승인함(할 일을 열면 상담창에서도 승인할 수 있습니다)">칸 승인함{% if syn %} <b>{{ syn }}</b>{% endif %}</a>
     </div>
 </section>
 
@@ -34,7 +36,7 @@
             <button type="button" role="tab" data-g="projects" aria-selected="false">프로젝트 <b data-c="projects"></b></button>
             <button type="button" role="tab" data-g="recurring" aria-selected="false">수시 <b data-c="recurring"></b></button>
         </div>
-        <div class="gtd-cards" id="gtd-cards" aria-live="polite" data-sync-n="{{ sync_new_count() }}">
+        <div class="gtd-cards" id="gtd-cards" aria-live="polite">
             <p class="gtd-empty">Things 에서 후보를 읽는 중…</p>
         </div>
         <p class="gtd-foot" id="gtd-foot"></p>
@@ -55,6 +57,7 @@
         <details class="gtd-notes" id="gtd-notes" hidden><summary>메모</summary><div id="gtd-notes-body"></div></details>
         <div class="gtd-thread" id="gtd-thread" aria-live="polite"></div>
         <div class="gtd-recs" id="gtd-recs"></div>
+        <div class="gtd-place" id="gtd-place" aria-label="6블록 칸" hidden></div>
         <div class="gtd-quick" id="gtd-quick" aria-label="직접 처리">
             <button type="button" data-q="complete">완료</button>
             <button type="button" data-q="next_action">다음 행동…</button>
@@ -258,10 +261,22 @@
 .gtd-sum textarea { font: inherit; font-size: 13.5px; color: var(--text); background: var(--surface); border: 1px solid var(--border); border-radius: var(--r-sm); padding: 6px 9px; resize: vertical; min-height: 40px; }
 .gtd-sum textarea:focus { outline: 2px solid var(--border-focus); outline-offset: -1px; }
 /* 회차 목록 바로 아래 한 줄: 6블록 칸 배치 승인함(대기 0건이면 흐리게) */
-.gtd-sync { display: flex; align-items: center; gap: 8px; min-height: 36px; font-size: 13px; color: var(--accent); background: var(--accent-soft); border-radius: var(--r-md); padding: 6px 12px; text-decoration: none; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
-.gtd-sync span { overflow: hidden; text-overflow: ellipsis; }
-.gtd-sync b { font-weight: 700; }
-.gtd-sync.is-zero { color: var(--text-muted); background: var(--surface-hover, transparent); opacity: .7; }
+.gtd-synclink { display: inline-flex; align-items: center; gap: 4px; min-height: 36px; padding: 0 8px; font-size: 12.5px; color: var(--text-muted); text-decoration: none; border-radius: var(--r-pill); }
+.gtd-synclink:hover { background: var(--surface-hover); }
+.gtd-synclink b { display: inline-grid; place-items: center; min-width: 18px; height: 18px; padding: 0 5px; border-radius: 9px; background: var(--accent); color: #fff; font-size: 11px; font-weight: 700; }
+.gtd-place { border-top: 1px solid var(--border); padding: 8px 2px 4px; display: flex; flex-direction: column; gap: 6px; }
+.gtd-place[hidden] { display: none; }
+.gtd-place-h { font-size: 12px; font-weight: 600; color: var(--text-soft); }
+.gtd-place-m { margin: 0; font-size: 12.5px; color: var(--text-muted); }
+.gtd-place-p { background: var(--surface-2); border-radius: var(--r-md); padding: 8px 10px; display: flex; flex-direction: column; gap: 6px; }
+.gtd-place-t { font-size: 13px; }
+.gtd-place-a, .gtd-place-o { display: flex; flex-wrap: wrap; gap: 6px; }
+.gtd-place-row { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; font-size: 12.5px; color: var(--text-muted); }
+.gtd-place-row input { font: inherit; min-height: 32px; }
+.gtd-place button { font: inherit; font-size: 12.5px; border: 1px solid var(--border); background: var(--surface); color: var(--text-soft); border-radius: var(--r-pill); padding: 5px 12px; min-height: 34px; cursor: pointer; }
+.gtd-place button.is-primary { color: var(--accent); border-color: var(--accent); font-weight: 600; }
+.gtd-place-o button { color: var(--text); }
+.gtd-place button:disabled { opacity: .5; }
 .gtd-sugw { position: relative; --things-blue: #1b7cf2; }   /* Things 3 새 할 일 단추 같은 파랑 */
 :root[data-theme="dark"] .gtd-sugw { --things-blue: #3d8ff5; }
 .gtd-sugw .gtd-cardi { padding-right: 84px; }

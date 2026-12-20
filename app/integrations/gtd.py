@@ -380,6 +380,8 @@ action 과 필요한 값:
   move         to                            "project:이름" "area:이름" "list:Anytime" 등. 위임은 "project:대기중", 참고자료는 "area:3. Resource"
   trash                                      버린다(Things 휴지통, 되살릴 수 있음)
   skip                                       이번에는 넘어간다
+  place        date(선택 YYYY-MM-DD)         6블록 칸에 넣자(그 날부터 빈 허용 칸 후보를 보여 매킷이 고른다). 날짜가 정해졌고
+                                             시간을 떼어 해야 하는 일일 때만. 확인만 하면 되는 일에는 내지 않는다
 """
 
 SYSTEM_SUGGEST = """너는 매킷의 GTD 할 일 상담역이다. 6블록 제안 엔진이 매킷의 기록(캘린더·Things·장기표·Record 등)을 보고
@@ -463,6 +465,12 @@ def clean_rec(x, sug: bool = False) -> dict | None:
 
     sug=True 면 제안 카드용(accept·reject)만, 아니면 Things 할 일용만 받는다.
     """
+    if not sug and isinstance(x, dict) and x.get("action") == "place":
+        # 칸 배치 추천: 단추를 누르면 상담창의 '6블록 칸'이 그 날짜로 후보를 연다(처리는 /gtd/api/place)
+        d = str(x.get("date") or "")
+        if d and not _valid_date(d):
+            return None
+        return {"action": "place", "label": str(x.get("label") or "칸에 넣기")[:24], **({"date": d} if d else {})}
     if not isinstance(x, dict) or x.get("action") not in (SUG_ACTIONS if sug else ACTIONS):
         return None
     a = x["action"]

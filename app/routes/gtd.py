@@ -14,7 +14,7 @@ from fastapi.responses import JSONResponse
 from app import config, suggest_store
 from app.common import templates
 from app.db import get_conn, get_settings
-from app.integrations import gtd
+from app.integrations import gtd, gtd_place
 from app.integrations.gtd import GtdError
 
 router = APIRouter()
@@ -27,7 +27,8 @@ _CHAT_LOCK = threading.Lock()
 
 KIND_LABEL = {"complete": "완료", "next_action": "다음 행동", "add_next": "다음 행동 추가",
               "set_when": "날짜 지정", "someday": "Someday", "move": "이동", "trash": "삭제",
-              "skip": "넘김", "accept": "제안 → Things", "reject": "제안 안 함", "suggest": "제안 처리"}
+              "skip": "넘김", "accept": "제안 → Things", "reject": "제안 안 함", "suggest": "제안 처리",
+              "place": "칸 배치"}
 RULE_LABEL = {"inbox": "Inbox", "stalled": "다음 행동 없는 프로젝트", "stale": "오래 묵음", "suggest": "6블록 제안",
               "today": "Today", "project": "프로젝트", "recurring": "수시"}
 # 회차에서 뺄 확인용 할 일(도서 반납 알림·'확인용' 태그): 판별은 연동 엔진과 같은 공용 함수
@@ -126,7 +127,8 @@ BADGE_TTL = 300
 def _done_today(today: str) -> dict:
     with get_conn() as conn:
         return {r["things_id"]: r["action"] for r in conn.execute(
-            "SELECT things_id, action FROM gtd_action WHERE day = ? AND undone_at IS NULL", (today,))}
+            "SELECT things_id, action FROM gtd_action WHERE day = ? AND undone_at IS NULL "
+            "AND action <> 'place'", (today,))}
 
 
 def _set_badge(groups: dict, done: dict, today: str):
@@ -254,7 +256,8 @@ def gtd_candidates(force: int = 0):
     groups = data["groups"]
     with get_conn() as conn:
         done = {r["things_id"]: r["action"] for r in conn.execute(
-            "SELECT things_id, action FROM gtd_action WHERE day = ? AND undone_at IS NULL", (today,))}
+            "SELECT things_id, action FROM gtd_action WHERE day = ? AND undone_at IS NULL "
+            "AND action <> 'place'", (today,))}
         conn.execute(
             "INSERT INTO gtd_inbox_snap (day, inbox, stalled, stale) VALUES (?, ?, ?, ?) "
             "ON CONFLICT(day) DO UPDATE SET inbox = excluded.inbox, stalled = excluded.stalled, "
@@ -327,7 +330,9 @@ def _action_row(r) -> dict:
             "title": r["title"], "action": r["action"], "kind": KIND_LABEL.get(r["action"], r["action"]),
             "detail": r["detail"] or "", "summary": r["summary"] or "", "undone": bool(r["undone_at"]),
             "source": r["source"] if "source" in r.keys() else "tab", "grp": _grp_of(r),
-            "undoable": not r["undone_at"] and r["day"] == _today()}
+            "undoable": not r["undone_at"] and r["day"] == _today(),
+            # 제안을 넣어 새로 생긴 할 일 id(넣은 직후 '칸에 넣기'로 바로 칸 지정)
+            "new_id": (json.loads(r["undo_json"] or "{}").get("new_id") or "") if r["action"] == "accept" else ""}
 
 
 @router.get("/gtd/api/item/{tid}")
@@ -619,6 +624,8 @@ async def gtd_act(request: Request):
     rec = gtd.clean_rec(body, sug=sid is not None)
     if not rec:
         return _err("처리 내용이 올바르지 않습니다(제목·날짜·옮길 곳을 확인해 주세요).")
+    if rec["action"] == "place":
+        return _err("칸 배치는 /gtd/api/place 로 합니다(상담창의 '6블록 칸').")
     from starlette.concurrency import run_in_threadpool
     summary = " ".join(str(body.get("summary") or "").split())[:300]
     source = "chat" if body.get("source") == "chat" else "tab"   # 대화의 GTD CLI 는 chat
@@ -813,15 +820,26 @@ def gtd_undo(aid: int):
             r = conn.execute("SELECT * FROM gtd_action WHERE id = ?", (aid,)).fetchone()
             later = r and conn.execute(
                 "SELECT 1 FROM gtd_action WHERE things_id = ? AND id > ? AND undone_at IS NULL "
-                "AND action <> 'skip'", (r["things_id"], aid)).fetchone()
+                "AND action NOT IN ('skip', 'place')", (r["things_id"], aid)).fetchone()
         if not r or r["undone_at"]:
             return _err("되돌릴 처리가 없습니다.", 404)
         if r["day"] != _today():
             return _err("오늘 처리한 것만 되돌릴 수 있습니다.", 409)
-        if later:
+        if later and r["action"] != "place":     # 칸 배치는 할 일 처리와 따로 되돌린다
             return _err("이 할 일은 그 뒤에 또 처리했습니다. 최근 처리부터 되돌려 주세요.", 409)
         undo = json.loads(r["undo_json"] or "{}")
         tid, a = r["things_id"], r["action"]
+        if a == "place":
+            try:
+                left = gtd_place.unplace(tid, undo.get("slots") or [], _place_writer())
+            except Exception as ex:
+                return _err(f"칸을 비우지 못했습니다. {ex}", 502)
+            with get_conn() as conn:
+                conn.execute("UPDATE gtd_action SET undone_at = ? WHERE id = ?",
+                             (gtd.now_kst().isoformat(timespec="seconds"), aid))
+                row = conn.execute("SELECT * FROM gtd_action WHERE id = ?", (aid,)).fetchone()
+            return {"ok": True, "action": _action_row(row),
+                    "warn": f"그사이 바뀐 칸은 두었습니다: {', '.join(left)}" if left else ""}
         if a in gtd.SUG_ACTIONS:
             try:
                 _undo_suggest(r, undo)
@@ -918,7 +936,7 @@ def gtd_stats(weeks: int = 12, refresh: int = 0):
             wk[_monday(d).isoformat()]["complete"] += 1
             by_wd[d.weekday()] += 1
         for r in conn.execute("SELECT day, action FROM gtd_action WHERE undone_at IS NULL AND day >= ? "
-                              "AND action NOT IN ('complete', 'skip')", (first.isoformat(),)):
+                              "AND action NOT IN ('complete', 'skip', 'place')", (first.isoformat(),)):
             d = date.fromisoformat(r["day"])
             k = {"add_next": "next_action", "accept": "suggest", "reject": "suggest"}.get(r["action"], r["action"])
             wk[_monday(d).isoformat()][k] += 1
@@ -940,7 +958,7 @@ def gtd_stats(weeks: int = 12, refresh: int = 0):
 
 HIST_KINDS = {"all": None, "complete": ("complete",), "next_action": ("next_action", "add_next"),
               "set_when": ("set_when",), "someday": ("someday",), "move": ("move",),
-              "trash": ("trash",), "skip": ("skip",), "suggest": ("accept", "reject")}
+              "trash": ("trash",), "skip": ("skip",), "suggest": ("accept", "reject"), "place": ("place",)}
 
 
 @router.get("/gtd/api/history")
@@ -973,3 +991,114 @@ def gtd_history(q: str = "", kind: str = "all", offset: int = 0, limit: int = 60
               "summary": r["summary"] or "",
               "undoable": r["src"] != "things" and r["day"] == _today()} for r in rows[:limit]]
     return {"ok": True, "items": items, "more": len(rows) > limit}
+
+
+# ---------------------------------------------------------------------------
+# 상담창의 6블록 칸 배치(2026-12-20 매킷): 승인 대기 배치안 승인·안 함, 또는 날짜를 골라 빈 칸 후보 → 고르면 바로 넣기.
+# 규칙·쓰기는 연동 엔진 것을 gtd_place 가 그대로 부른다. 처리 내역에 '칸 배치'로 남고 되돌리면 칸을 비운다.
+# ---------------------------------------------------------------------------
+def _place_writer():
+    from app.integrations import sync_apply
+    return sync_apply.SixblockWriter(f"http://127.0.0.1:{os.environ.get('SIXBLOCK_TEST_PORT') or 8000}")
+
+
+def _ensure_day(d: str):
+    from app.common import ensure_day_skeleton
+    with get_conn() as conn:
+        ensure_day_skeleton(conn, d)
+
+
+def _place_info(tid: str) -> tuple[str, str] | None:
+    """칸 글과 칸 수를 정할 (제목, 태그). Things 에서 읽는다."""
+    snap = gtd.snapshot(tid)
+    if not snap or snap.get("kind") == "project" or snap.get("list") == "Trash":
+        return None
+    return snap["name"], snap.get("tags") or ""
+
+
+@router.get("/gtd/api/place/{tid}")
+def gtd_place_get(tid: str, day: str = "", opts: int = 0):
+    if not gtd.valid_id(tid):
+        return _err("잘못된 할 일 id")
+    if day and not gtd._valid_date(day):
+        return _err("날짜는 YYYY-MM-DD")
+    try:
+        info = _place_info(tid)
+    except GtdError as ex:
+        return _err(str(ex), 503)
+    if not info:
+        return _err("칸에 넣을 수 있는 할 일이 아닙니다(프로젝트·삭제된 할 일).", 409)
+    title, tags = info
+    with get_conn() as conn:
+        placed = [json.loads(r["undo_json"] or "{}").get("slots") or [] for r in conn.execute(
+            "SELECT undo_json FROM gtd_action WHERE things_id = ? AND action = 'place' AND undone_at IS NULL "
+            "AND day = ?", (tid, _today()))]
+    out = {"ok": True, "pending": gtd_place.pending(tid), "placed": placed,
+           "check_only": _is_library({"id": tid, "title": title, "tags": tags}, _library_ids())}
+    if day or opts:      # 빈 칸 후보는 캘린더까지 읽어 느리므로 '칸에 넣기…'를 누를 때만
+        try:
+            out.update(gtd_place.options(title, tags, day))
+        except Exception as ex:
+            return _err(f"빈 칸을 찾지 못했습니다({type(ex).__name__}).", 500)
+        out["labels"] = [gtd_place.label(p) for p in out["options"]]
+    return out
+
+
+@router.post("/gtd/api/place")
+async def gtd_place_post(request: Request):
+    body = await _body(request)
+    tid = str(body.get("id") or "")
+    keys = body.get("slots")
+    if not gtd.valid_id(tid) or not isinstance(keys, list) or not keys or len(keys) > 8 \
+            or not all(isinstance(k, str) and re.match(r"^\d{4}-\d{2}-\d{2}/B[1-6]/\d{1,2}$", k) for k in keys):
+        return _err("칸 지정이 잘못됐습니다.")
+    src = body.get("source") if body.get("source") in ("tab", "chat") else "tab"
+    grp = str(body.get("grp") or "")
+    grp = grp if GRP_RE.match(grp) else ""
+    from starlette.concurrency import run_in_threadpool
+    return await run_in_threadpool(_place_sync, tid, keys, src, grp, str(body.get("summary") or "")[:300])
+
+
+def _place_sync(tid, keys, src, grp, summary):
+    with _WRITE_LOCK:
+        try:
+            info = _place_info(tid)
+        except GtdError as ex:
+            return _err(str(ex), 503)
+        if not info:
+            return _err("칸에 넣을 수 있는 할 일이 아닙니다(프로젝트·삭제된 할 일).", 409)
+        title, tags = info
+        if _is_library({"id": tid, "title": title, "tags": tags}, _library_ids()):
+            return _err("확인용 할 일은 칸에 넣지 않습니다.", 409)
+        try:
+            plan = gtd_place.place(tid, title, tags, keys, _place_writer(), _ensure_day)
+        except Exception as ex:
+            return _err(f"칸에 넣지 못했습니다. {ex}", 409)
+        detail = gtd_place.label(plan)
+        # 이 할 일에 걸린 승인 대기 배치안은 '다른 칸'을 고른 것이므로 안 하기로 적는다(같은 /sync 함수)
+        from app.routes import sync as sync_routes
+        for p in gtd_place.pending(tid):
+            sync_routes._decide(p["pid"], "rejected")
+        try:
+            with get_conn() as conn:
+                row = _record(conn, tid, {"name": title}, {"action": "place"}, detail, summary, "",
+                              {"slots": [p["slot"] for p in plan]}, src, grp)
+        except Exception as ex:
+            return _err(f"칸에는 넣었지만 처리 기록을 저장하지 못했습니다({type(ex).__name__}). {detail}", 500)
+    return {"ok": True, "action": _action_row(row), "plan": plan}
+
+
+@router.post("/gtd/api/place/pending/{pid}")
+async def gtd_place_pending(pid: int, request: Request):
+    """승인함의 배치안을 상담창에서 승인·안 함. 반영은 연동 5분 회차 실행기가 한다(/sync 와 같은 함수)."""
+    body = await _body(request)
+    dec = body.get("decision")
+    if dec not in ("approve", "reject"):
+        return _err("decision 은 approve·reject")
+    from app.routes import sync as sync_routes
+    if not sync_routes._decide(pid, "approved" if dec == "approve" else "rejected"):
+        return _err("이미 처리된 배치안입니다.", 409)
+    live = sync_routes._write_live()
+    return {"ok": True, "msg": ("승인했습니다. 5분 안에 칸에 들어갑니다." if live else
+                                "승인했습니다. 연동 쓰기가 아직 꺼져 있어, 켠 뒤 들어갑니다.")
+            if dec == "approve" else "이 배치안은 안 하기로 했습니다."}

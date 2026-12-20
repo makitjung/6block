@@ -83,7 +83,7 @@
     // 오늘 처리한 것(되돌리지 않은 기록). 목록에서는 빼고 그 묶음 맨 아래에 흐리게 다시 보인다.
     // 프로젝트에 할 일을 더한 기록(add_next)은 프로젝트 자체를 처리한 것이 아니라 그 프로젝트 안에만 보인다.
     function doneIds() {
-        return new Set((S.data ? S.data.done_list : []).filter((r) => r.action !== 'add_next').map((r) => r.things_id));
+        return new Set((S.data ? S.data.done_list : []).filter((r) => r.action !== 'add_next' && r.action !== 'place').map((r) => r.things_id));
     }
     function openOf(g) {
         const ids = doneIds();
@@ -110,7 +110,8 @@
             <span class="gtd-donek" aria-hidden="true">✓</span>
             <div class="gtd-doneb"><div class="gtd-ct">${esc(r.title || '(제목 없음)')}</div>
             <div class="gtd-cm"><span class="gtd-pill">${esc(r.kind)}</span><span>${esc((r.ts || '').slice(11, 16))}${src}</span>${r.detail ? `<span>${esc(r.detail)}</span>` : ''}</div></div>
-            ${r.undoable ? `<button type="button" class="gtd-doneu" data-undo="${r.id}">되돌리기</button>` : ''}
+            ${r.action === 'accept' && r.new_id && r.undoable ? `<button type="button" class="gtd-doneu" data-placenew="${esc(r.new_id)}" data-title="${esc(r.title)}">칸에 넣기</button>` : ''}
+            ${r.undoable ? `<button type="button" class="gtd-doneu" data-undo="${r.id}">${r.action === 'place' ? '칸 비우기' : '되돌리기'}</button>` : ''}
         </div>`;
     }
     function doneBlock(rows) {
@@ -203,10 +204,6 @@
             ? `<div class="gtd-rechead"><p class="gtd-sdhead">시간 날 때 수시로 할 작업 · 고치면 Things '🔁 수시'에 바로 반영</p>
                <button type="button" class="gtd-rec-e is-add" data-re="add" aria-label="수시 할 일 추가" title="추가">+</button></div>
                ${S.editing === 'new' ? recFormHTML({ id: 'new', title: '', full_notes: '' }) : ''}` : '';
-        // 회차 묶음: 남은 할 일 바로 아래에 '칸 배치 승인함' 한 줄(누르면 /sync)
-        const syn = +(box.dataset.syncN || 0);
-        const sync = S.group === 'daily'
-            ? `<a class="gtd-sync${syn ? '' : ' is-zero'}" href="/sync"><span>6블록 칸 배치 승인함 · 대기 <b>${syn}</b>건 →</span></a>` : '';
         // 제안 묶음: 새 제안 아래에 'Inbox에서 오늘의 2건'(기존 할 일이라 열어서 상담·처리)
         let list = items.map(cardHTML).join('');
         if (S.group === 'suggest') {
@@ -214,7 +211,7 @@
             list = (sg.length ? sg.map(cardHTML).join('') : '<p class="gtd-empty">새 제안이 없습니다.</p>')
                 + (pk.length ? `<p class="gtd-sdhead">Inbox에서 오늘의 2건</p>` + pk.map(cardHTML).join('') : '');
         }
-        box.innerHTML = head + (items.length ? list : `<p class="gtd-empty">${S.group === 'recurring' ? "'🔁 수시' 에 할 일이 없습니다." : '남은 것이 없습니다.'}</p>`) + sync + doneBlock(done);
+        box.innerHTML = head + (items.length ? list : `<p class="gtd-empty">${S.group === 'recurring' ? "'🔁 수시' 에 할 일이 없습니다." : '남은 것이 없습니다.'}</p>`) + doneBlock(done);
         S.justDone = null;
     }
 
@@ -311,6 +308,7 @@
         }
         S.item = d.item;
         S.pa = d.places || S.pa;
+        loadPlace('', false);
         const it = d.item;
         $('#gtd-ph-title').textContent = it.name;
         const meta = [];
@@ -409,6 +407,7 @@
         case 'skip': return '이번엔 넘어감';
         case 'accept': return (r.title ? `'${r.title}' 로 ` : '') + (r.to && r.to !== 'inbox' ? placeLabel(r.to) : 'Inbox') + '에 넣기' + (r.date ? ` · ${r.date}` : '');
         case 'reject': return '넣지 않음(다시 제안하지 않음)';
+        case 'place': return '6블록 빈 칸 후보 보기' + (r.date ? ` · ${r.date}부터` : '');
         default: return '';
         }
     }
@@ -464,6 +463,7 @@
     async function act(rec, cardArg) {
         const card = cardArg || S.cur;
         if (!card || S.busy) return;
+        if (rec.action === 'place') { loadPlace(rec.date || '', true); return; }   // 추천의 '칸에 넣기'는 후보를 연다
         if (cardArg && S.cur !== cardArg) {
             // 목록 카드의 단추로 바로 처리: 상담 칸을 열지 않고 반영한다
             S.busy = true;
@@ -595,6 +595,77 @@
     }
 
     // ---------------- 되돌리기 ----------------
+    // ---------------- 6블록 칸 배치(상담창) ----------------
+    // 승인 대기 배치안이 있으면 승인·다른 칸·안 함, 없으면 '칸에 넣기…' → 날짜 → 빈 허용 칸 후보(연동 엔진 규칙) → 고르면 바로 넣기
+    const PLACE_H = '<div class="gtd-place-h">6블록 칸</div>';
+    function slotTxt(k, p) {
+        const [d, b] = k.split('/');
+        const x = new Date(d + 'T00:00:00+09:00');
+        return `${x.getMonth() + 1}/${x.getDate()}(${'일월화수목금토'[x.getDay()]}) ${b}` + (p && p.start ? ` ${p.start}` : '');
+    }
+    async function loadPlace(day, withOpts) {
+        const box = $('#gtd-place'), card = S.cur;
+        if (!card || isSug(card) || !S.item || S.item.kind !== 'todo') { box.hidden = true; return; }
+        box.hidden = false;
+        if (withOpts) box.innerHTML = PLACE_H + '<p class="gtd-place-m">빈 칸을 찾는 중…</p>';
+        const q = day ? `?day=${day}&opts=1` : (withOpts ? '?opts=1' : '');
+        const d = await api('/gtd/api/place/' + encodeURIComponent(card.id) + q);
+        if (S.cur !== card) return;
+        S.place = d;
+        if (withOpts && d.ok) box.scrollIntoView({ block: 'nearest', behavior: 'smooth' });
+        renderPlace(d);
+    }
+    function renderPlace(d) {
+        const box = $('#gtd-place');
+        if (!d.ok) { box.innerHTML = PLACE_H + `<p class="gtd-place-m">${esc(d.error)}</p>`; return; }
+        if (d.check_only) { box.innerHTML = PLACE_H + '<p class="gtd-place-m">확인용 할 일이라 칸에 넣지 않습니다.</p>'; return; }
+        let h = PLACE_H;
+        (d.placed || []).forEach((ks) => {
+            if (ks.length) h += `<p class="gtd-place-m">오늘 넣은 칸 · ${ks.map((k) => esc(slotTxt(k))).join(', ')}</p>`;
+        });
+        (d.pending || []).forEach((p) => {
+            const where = p.slots.length ? p.slots.map((s) => esc(slotTxt(s.slot, s))).join(' · ') : esc(p.reason);
+            h += `<div class="gtd-place-p"><div class="gtd-place-t">승인 대기 배치안 · ${where}</div>
+                <div class="gtd-place-a">${p.slots.length ? `<button type="button" class="is-primary" data-pp="approve" data-pid="${p.pid}">승인</button>` : ''}
+                <button type="button" data-pp="other">다른 칸</button>
+                <button type="button" data-pp="reject" data-pid="${p.pid}">안 함</button></div></div>`;
+        });
+        if (d.options) {
+            const day = d.from || '';
+            h += `<div class="gtd-place-row"><label>이 날부터 <input type="date" id="gtd-place-day" value="${esc(day)}"></label>
+                <span class="gtd-place-m">${d.need}칸${d.btag ? ' · ' + esc(d.btag) + ' 만' : ''}</span></div>`;
+            h += d.options.length ? '<div class="gtd-place-o">' + d.options.map((o, i) =>
+                `<button type="button" data-po="${i}">${esc(d.labels[i])}</button>`).join('') + '</div>'
+                : '<p class="gtd-place-m">이 날부터 7일 안에 넣을 수 있는 빈 칸이 없습니다.</p>';
+            if (!d.work_cal) h += '<p class="gtd-place-m">업무 캘린더를 못 읽어 평일 B2~B4 는 후보에서 뺐습니다.</p>';
+        } else if (!(d.pending || []).length) {
+            h += '<div class="gtd-place-a"><button type="button" data-pp="other">칸에 넣기…</button></div>';
+        }
+        box.innerHTML = h;
+    }
+    async function placePick(i) {
+        const d = S.place, card = S.cur;
+        if (!d || !d.options || !d.options[i] || !card || S.busy) return;
+        S.busy = true;
+        $$('#gtd-place button').forEach((b) => { b.disabled = true; });
+        const r = await postJSON('/gtd/api/place', { id: card.id, slots: d.options[i].map((p) => p.slot), grp: grpOf(card, {}),
+            summary: ($('#gtd-sum') && $('#gtd-sum').value.trim()) || '' });
+        S.busy = false;
+        if (!r.ok) { toast(r.error); loadPlace(d.from, true); return; }
+        toast('칸에 넣었습니다: ' + r.action.detail);
+        showUndo(r.action);
+        markDone(r.action);
+        renderCards();
+        loadPlace('', false);
+    }
+    async function placePending(btn) {
+        if (btn.dataset.pp === 'other') { loadPlace('', true); return; }
+        btn.disabled = true;
+        const r = await postJSON('/gtd/api/place/pending/' + btn.dataset.pid, { decision: btn.dataset.pp });
+        toast(r.ok ? r.msg : r.error);
+        loadPlace('', false);
+    }
+
     function showUndo(a) {
         S.lastAction = a;
         $('#gtd-undo-t').textContent = `${a.kind} · ${a.title}`;
@@ -791,6 +862,8 @@
         $('#gtd-cards').addEventListener('click', (e) => {
             const u = e.target.closest('[data-undo]');
             if (u) { u.disabled = true; undo(+u.dataset.undo); return; }
+            const pn = e.target.closest('[data-placenew]');      // 제안을 넣은 직후: 새 할 일을 열어 칸 지정
+            if (pn) { openItem({ id: pn.dataset.placenew, title: pn.dataset.title, where: 'Inbox', rule: 'inbox', age: 0 }); return; }
             const re = e.target.closest('[data-re]');
             if (re) { recEdit(re.dataset.re, re.dataset.id, re); return; }
             const ch = e.target.closest('[data-chk]');
@@ -810,6 +883,15 @@
             if (c) openItem(c);
         });
         $('#gtd-reload').addEventListener('click', () => loadCandidates(true));
+        $('#gtd-place').addEventListener('click', (e) => {
+            const o = e.target.closest('[data-po]');
+            if (o) { placePick(+o.dataset.po); return; }
+            const p = e.target.closest('[data-pp]');
+            if (p) placePending(p);
+        });
+        $('#gtd-place').addEventListener('change', (e) => {
+            if (e.target.id === 'gtd-place-day' && e.target.value) loadPlace(e.target.value, true);
+        });
         $('#gtd-back').addEventListener('click', () => { S.cur = null; showPanel(false); renderCards(); });
         $('#gtd-parent').addEventListener('click', () => { if (S.cur && S.cur.parent) openItem(S.cur.parent); });
         $('#gtd-thread').addEventListener('click', (e) => {
