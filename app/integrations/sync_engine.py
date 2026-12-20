@@ -263,11 +263,17 @@ def read_work_events(start: date, end: date) -> list[dict]:
     global _work_ok
     from app.integrations import gcal_write
     cid = os.environ.get("SYNC_WORK_CALENDAR_ID", "").strip() or WORK_CAL_DEFAULT
+    items, token = [], None
     try:
-        items = gcal_write._svc().events().list(
-            calendarId=cid, timeMin=f"{start.isoformat()}T00:00:00+09:00",
-            timeMax=f"{(end + timedelta(days=1)).isoformat()}T00:00:00+09:00",
-            singleEvents=True, orderBy="startTime", maxResults=500).execute().get("items", [])
+        while True:       # 쪽이 넘어가도 끝까지 읽는다(일부만 읽고 '성공'이라 하지 않게)
+            r = gcal_write._svc().events().list(
+                calendarId=cid, timeMin=f"{start.isoformat()}T00:00:00+09:00",
+                timeMax=f"{(end + timedelta(days=1)).isoformat()}T00:00:00+09:00",
+                singleEvents=True, orderBy="startTime", maxResults=250, pageToken=token).execute()
+            items += r.get("items", [])
+            token = r.get("nextPageToken")
+            if not token:
+                break
     except Exception:
         _work_ok = False
         return []
@@ -277,8 +283,15 @@ def read_work_events(start: date, end: date) -> list[dict]:
         a, b = e.get("start", {}).get("dateTime"), e.get("end", {}).get("dateTime")
         if not a or not b:
             continue        # 종일 일정(기한 표시 등)은 시간을 막지 않는다
-        out.append({"date": a[:10], "title": e.get("summary", ""), "all_day": False, "start": a[11:16],
-                    "end": b[11:16] if b[:10] == a[:10] else "23:59", "cal": "업무", "uid": ""})
+        d0, d1 = date.fromisoformat(a[:10]), date.fromisoformat(b[:10])
+        d = d0
+        while d <= d1:      # 날을 넘기는 일정은 날마다 그 구간을 막는다
+            st = a[11:16] if d == d0 else "00:00"
+            en = b[11:16] if d == d1 else "23:59"
+            if en > st:
+                out.append({"date": d.isoformat(), "title": e.get("summary", ""), "all_day": False,
+                            "start": st, "end": en, "cal": "업무", "uid": ""})
+            d += timedelta(days=1)
     return out
 
 

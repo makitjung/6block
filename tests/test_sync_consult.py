@@ -65,8 +65,9 @@ def test_commit_places_and_falls_back_when_slot_filled():
     sb, th = FakeSB(slots), FakeMaker()
     res = sc.commit(plan, slots, sb, th)
     assert th.calls[0] == ("project", "P")
-    assert th.calls[1][2] == ("30m", "확정") and th.calls[1][4] == "P1"        # 프로젝트 안, 확정 태그
-    assert th.calls[2][2] == ("30m",)                                            # 칸이 찬 것은 확정 없이
+    assert th.calls[1][2] == ("30m",) and th.calls[1][4] == "P1"               # 프로젝트 안에 만들고
+    assert th.calls[2] == ("set_tags", "T1", ("30m", "확정"))                    # 칸에 넣은 뒤에 확정
+    assert th.calls[3][2] == ("30m",) and len(th.calls) == 4                     # 칸이 찬 것은 확정 없이
     assert res["items"][0]["result"] == "칸에 넣음" and "승인함" in res["items"][1]["result"]
     assert sb.slots[plan["items"][0]["plan"][0]["slot"]]["things_id"] == "T1"
     assert sb.slots[k]["text"] == "사람이 씀"                                     # 덮어쓰지 않음
@@ -82,4 +83,51 @@ def test_commit_write_failure_removes_confirm_tag():
 
     th = FakeMaker()
     res = sc.commit(plan, slots, Boom(slots), th)
-    assert th.calls[-1] == ("set_tags", "T1", ("30m",)) and "실패" in res["items"][0]["why"]
+    assert not [c for c in th.calls if c[0] == "set_tags"] and "실패" in res["items"][0]["why"]
+    assert "승인함" in res["items"][0]["result"]
+
+
+def test_commit_continues_after_one_item_error():
+    slots = day("2026-12-21")
+    plan = sc.propose({"project": "P", "items": [{"title": "가"}, {"title": "나"}]}, slots, [], NOW)
+
+    class Flaky(FakeMaker):
+        def todo(self, name, *a, **k):
+            if name == "가":
+                raise RuntimeError("Things 응답 없음")
+            return super().todo(name, *a, **k)
+
+    res = sc.commit(plan, slots, FakeSB(slots), Flaky())
+    assert res["items"][0]["result"] == "실패" and res["items"][1]["result"] == "칸에 넣음"
+
+
+def test_work_calendar_pages_and_overnight(monkeypatch):
+    from datetime import date
+    from app.integrations import gcal_write
+    pages = [{"items": [{"start": {"dateTime": "2026-12-21T22:00:00+09:00"},
+                         "end": {"dateTime": "2026-12-22T10:00:00+09:00"}, "summary": "야간"}],
+              "nextPageToken": "n"},
+             {"items": [{"start": {"date": "2026-12-23"}, "end": {"date": "2026-12-24"}, "summary": "기한"}]}]
+
+    class Svc:
+        def events(self):
+            return self
+
+        def list(self, **kw):
+            self.kw = kw
+            return self
+
+        def execute(self):
+            return pages.pop(0)
+
+    monkeypatch.setattr(gcal_write, "_svc", lambda: Svc())
+    ev = se.read_work_events(date(2026, 12, 21), date(2026, 12, 23))
+    assert [(e["date"], e["start"], e["end"]) for e in ev] == [("2026-12-21", "22:00", "23:59"),
+                                                              ("2026-12-22", "00:00", "10:00")]
+    assert se._work_ok
+
+    def boom():
+        raise RuntimeError("권한 없음")
+    monkeypatch.setattr(gcal_write, "_svc", boom)
+    assert se.read_work_events(date(2026, 12, 21), date(2026, 12, 23)) == [] and not se._work_ok
+    se._work_ok = True

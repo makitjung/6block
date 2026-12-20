@@ -194,28 +194,31 @@ def commit(plan: dict, slots: list[dict], sb, th) -> dict:
     pid = out["project"]["id"] if out["project"] else ""
     for it in plan["items"]:
         res = {"title": it["title"], "slots": [p["slot"] for p in it["plan"]]}
-        ok = bool(it["plan"])
-        if ok:
-            try:
-                sa._check_free(by_key, it["plan"])
-            except sa.WriteError as ex:
-                ok, res["why"] = False, f"칸이 그사이 참: {ex}"
-        elif it.get("short"):
-            res["why"] = it["short"]
-        base = [it["tag"]] + ([it["btag"]] if it["btag"] else [])
-        tags = base + ([se.CONFIRM_TAG] if ok else [])
-        tid = th.todo(it["title"], it["notes"], tags, it["when"], it["deadline"], pid)
-        res["id"] = tid
-        if ok:
-            try:
-                sa._place(sb, by_key, it["plan"], tid)
-                res["result"] = "칸에 넣음"
-            except Exception as ex:
-                th.set_tags(tid, base)       # 확정을 떼서 연동이 승인함으로 돌리게 한다
-                ok, res["why"] = False, f"칸 쓰기 실패: {ex}"
-        if not ok:
-            res["result"] = "승인함으로(5분 안에 제안이 올라옴)" if it["when"] else "날짜 없이 만듦"
         out["items"].append(res)
+        try:
+            ok = bool(it["plan"])
+            if ok:
+                try:
+                    sa._check_free(by_key, it["plan"])
+                except sa.WriteError as ex:
+                    ok, res["why"] = False, f"칸이 그사이 참: {ex}"
+            elif it.get("short"):
+                res["why"] = it["short"]
+            base = [it["tag"]] + ([it["btag"]] if it["btag"] else [])
+            # 확정 태그는 칸에 넣은 뒤에 붙인다. 중간에 멈춰도 '확정'만 남아 상담 없이 자동 배치되는 일이 없게
+            res["id"] = tid = th.todo(it["title"], it["notes"], base, it["when"], it["deadline"], pid)
+            if ok:
+                try:
+                    sa._place(sb, by_key, it["plan"], tid)
+                except Exception as ex:
+                    ok, res["why"] = False, f"칸 쓰기 실패: {ex}"
+            if ok:
+                th.set_tags(tid, base + [se.CONFIRM_TAG])
+                res["result"] = "칸에 넣음"
+            else:
+                res["result"] = "승인함으로(5분 안에 제안이 올라옴)"
+        except Exception as ex:      # 한 할 일이 실패해도 나머지는 계속, 무엇이 만들어졌는지는 결과에 남긴다
+            res["result"], res["why"] = "실패", str(ex)[:300]
     return out
 
 
@@ -259,17 +262,24 @@ def main(argv=None):
             print("주의: '업무' 캘린더를 못 읽어 평일 B2~B4 는 이번 배치안에서 뺐습니다")
         print(f"\n배치안 파일: {plan_path}")
         return 0
-    plan = json.loads(plan_path.read_text(encoding="utf-8"))
     from app.integrations import sync_apply as sa
     lock = open(Path(a.sync_db).with_suffix(".lock"), "w")
-    fcntl.flock(lock, fcntl.LOCK_EX)          # 연동 5분 회차가 도는 중이면 끝날 때까지 기다린다
+    fcntl.flock(lock, fcntl.LOCK_EX)          # 연동 5분 회차·다른 확정이 도는 중이면 끝날 때까지 기다린다
     try:
+        if not plan_path.exists():
+            print("확정할 배치안이 없습니다(이미 반영했거나 --propose 를 먼저 하세요)", file=sys.stderr)
+            return 1
+        running = plan_path.with_suffix(".running.json")
+        plan_path.rename(running)             # 잠금 안에서 먼저 치워 같은 배치안을 두 번 쓰지 않게
+        plan = json.loads(running.read_text(encoding="utf-8"))
         last = max([p["slot"].split("/")[0] for it in plan["items"] for p in it["plan"]] + [now.date().isoformat()])
         slots = se.read_slots(blocks_db, now.date(), date.fromisoformat(last))
-        res = commit(plan, slots, sa.SixblockWriter(a.base_url), ThingsMaker())
+        try:
+            res = commit(plan, slots, sa.SixblockWriter(a.base_url), ThingsMaker())
+        finally:
+            running.rename(plan_path.with_suffix(".done.json"))
     finally:
         lock.close()
-    plan_path.rename(plan_path.with_suffix(".done.json"))   # 같은 배치안을 두 번 쓰지 않게
     print(json.dumps(res, ensure_ascii=False, indent=1))
     return 0
 
