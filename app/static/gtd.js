@@ -135,7 +135,7 @@
 
     function sugCardHTML(x) {
         const when = x.when_hint ? `<span class="gtd-pill">언제쯤 ${esc(x.when_hint)}</span>` : '';
-        return `<div class="gtd-sugw">
+        return `<div class="gtd-sugw" data-oid="${esc(x.id)}">
             <button type="button" class="gtd-cardi" data-id="${esc(x.id)}"
             aria-current="${S.cur && S.cur.id === x.id ? 'true' : 'false'}">
             <div class="gtd-ct">${esc(x.title)}</div>
@@ -153,7 +153,7 @@
 
     function recCardHTML(x) {
         if (S.editing === x.id) return recFormHTML(x);
-        return `<div class="gtd-rec" data-rid="${esc(x.id)}">
+        return `<div class="gtd-rec" data-rid="${esc(x.id)}" data-oid="${esc(x.id)}">
             <div class="gtd-rec-b"><div class="gtd-rec-t">${esc(x.title || '(제목 없음)')}</div>
             ${x.notes ? `<div class="gtd-rec-n">${esc(x.notes)}</div>` : ''}</div>
             <button type="button" class="gtd-rec-e" data-re="edit" data-id="${esc(x.id)}" aria-label="고치기: ${esc(x.title)}" title="고치기">
@@ -177,7 +177,7 @@
         if (isSug(x)) return sugCardHTML(x);
         if (x.rule === 'recurring') return recCardHTML(x);
         const old = x.age >= 30 ? ' is-old' : '';
-        return `<button type="button" class="gtd-cardi" data-id="${esc(x.id)}"
+        return `<button type="button" class="gtd-cardi" data-id="${esc(x.id)}" data-oid="${esc(x.id)}"
             aria-current="${S.cur && S.cur.id === x.id ? 'true' : 'false'}">
             <div class="gtd-ct">${esc(x.title || '(제목 없음)')}</div>
             <div class="gtd-cm"><span>${esc(x.where)}</span>${x.rule === 'project'
@@ -981,10 +981,77 @@
         });
     }
 
+    // ---------------- 끌어서 순서 바꾸기(같은 묶음 안, 남은 항목만) ----------------
+    // 마우스는 6px 움직이면, 터치는 0.35초 길게 누른 뒤 끈다. 놓으면 그 묶음 순서를 서버(gtd_order)에 저장한다.
+    // Things 는 스크립트로 순서를 못 정하므로 이 순서는 6블록 GTD 안에서만 쓴다.
+    function bindDrag() {
+        const box = $('#gtd-cards');
+        let P = null;           // {el, id, x, y, type, timer, on}
+        const NOT = 'button:not(.gtd-cardi), input, textarea, select, a, [data-re], [data-sa], [data-chk]';
+        const start = () => {
+            P.on = true;
+            P.el.classList.add('is-drag');
+            box.classList.add('is-dragging');
+            if (navigator.vibrate && P.type === 'touch') navigator.vibrate(15);
+        };
+        box.addEventListener('pointerdown', (e) => {
+            if (e.button > 0 || S.editing) return;
+            const el = e.target.closest('[data-oid]');
+            if (!el || !box.contains(el) || (e.target.closest(NOT) && !e.target.closest('.gtd-cardi'))) return;
+            P = { el, id: el.dataset.oid, x: e.clientX, y: e.clientY, type: e.pointerType, on: false, moved: false };
+            if (e.pointerType !== 'mouse') P.timer = setTimeout(() => { if (P && !P.moved) start(); }, 350);
+        });
+        const move = (e) => {
+            if (!P) return;
+            const dx = e.clientX - P.x, dy = e.clientY - P.y;
+            if (!P.on) {
+                if (Math.hypot(dx, dy) < 6) return;
+                if (P.type === 'mouse') start();
+                else { P.moved = true; clearTimeout(P.timer); P = null; return; }     // 길게 누르기 전에 움직이면 스크롤
+            }
+            e.preventDefault();
+            // 손가락·포인터 아래 카드를 찾아 그 앞이나 뒤로 옮긴다(끄는 카드는 잠시 포인터를 통과시킨다)
+            P.el.style.pointerEvents = 'none';
+            const under = document.elementFromPoint(e.clientX, e.clientY);
+            P.el.style.pointerEvents = '';
+            const t = under && under.closest('[data-oid]');
+            if (!t || t === P.el || !box.contains(t)) return;
+            const r = t.getBoundingClientRect();
+            t.parentNode.insertBefore(P.el, e.clientY < r.top + r.height / 2 ? t : t.nextSibling);
+        };
+        const end = () => {
+            if (!P) return;
+            clearTimeout(P.timer);
+            const was = P;
+            P = null;
+            if (!was.on) return;
+            was.el.classList.remove('is-drag');
+            box.classList.remove('is-dragging');
+            S.dragged = Date.now();          // 끌고 난 뒤 생기는 클릭은 카드 열기로 치지 않는다
+            const ids = $$('[data-oid]', box).map((x) => x.dataset.oid);
+            const g = S.group, list = listOf(g), byId = new Map(list.map((x) => [x.id, x]));
+            const moved = ids.filter((i) => byId.has(i)).map((i) => byId.get(i));
+            S.data[g] = moved.concat(list.filter((x) => !ids.includes(x.id)));   // 처리한 것(목록 밖)은 뒤에 그대로
+            renderCards();
+            postJSON('/gtd/api/order', { grp: g, ids: moved.map((x) => x.id) })
+                .then((d) => { if (!d.ok) toast(d.error || '순서를 저장하지 못했습니다'); });
+        };
+        document.addEventListener('pointermove', move, { passive: false });
+        document.addEventListener('pointerup', end);
+        document.addEventListener('pointercancel', end);
+        // 터치로 끄는 동안에는 화면이 스크롤되지 않게(iOS 는 touchmove 를 막아야 한다)
+        document.addEventListener('touchmove', (e) => { if (P && P.on) e.preventDefault(); }, { passive: false });
+        box.addEventListener('click', (e) => {
+            if (S.dragged && Date.now() - S.dragged < 400) { e.stopPropagation(); e.preventDefault(); }
+        }, true);
+        box.addEventListener('contextmenu', (e) => { if (P) e.preventDefault(); });   // 길게 누를 때 메뉴가 뜨지 않게
+    }
+
     // 되돌리기 알림은 body 바로 아래로 옮긴다. main 안에 두면 조상의 transform 때문에 position: fixed 가
     // 화면이 아니라 main 기준이 되어 화면 밖(페이지 맨 아래)에 뜬다.
     document.body.appendChild($('#gtd-undo'));
     bind();
+    bindDrag();
     loadCandidates(false);
     refreshSide();
 })();

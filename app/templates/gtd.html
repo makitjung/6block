@@ -277,6 +277,9 @@
 .gtd-place button.is-primary { color: var(--accent); border-color: var(--accent); font-weight: 600; }
 .gtd-place-o button { color: var(--text); }
 .gtd-place button:disabled { opacity: .5; }
+[data-oid] { -webkit-user-select: none; user-select: none; -webkit-touch-callout: none; }
+[data-oid].is-drag { opacity: .85; box-shadow: 0 6px 18px rgba(0, 0, 0, .18); transform: scale(1.01); position: relative; z-index: 2; border-radius: var(--r-md); }
+.gtd-cards.is-dragging { cursor: grabbing; }
 .gtd-sugw { position: relative; --things-blue: #1b7cf2; }   /* Things 3 새 할 일 단추 같은 파랑 */
 :root[data-theme="dark"] .gtd-sugw { --things-blue: #3d8ff5; }
 .gtd-sugw .gtd-cardi { padding-right: 84px; }

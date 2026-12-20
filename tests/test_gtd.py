@@ -565,3 +565,29 @@ def test_제안_묶음에_Inbox_오늘의_2건이_하루_고정으로_붙는다(
     assert d["done_list"][-1]["grp"] == "suggest" and "InBx00000002" not in [x["id"] for x in d["inbox"]]
     with get_conn() as conn:
         assert conn.execute("SELECT COUNT(*) FROM gtd_inbox_pick WHERE day = ?", (today,)).fetchone()[0] == 2
+
+
+def test_끌어서_바꾼_순서가_저장되고_새_항목은_맨_아래_사라진_것은_정리(fake):
+    import time as _t
+    from app.db import get_conn
+    c = fake["client"]
+    ids = [x["id"] for x in c.get("/gtd/api/candidates").json()["recurring"]]
+    assert ids == ["ReCu00000000", "ReCu00000001", "ReCu00000002"]
+    new = [ids[2], ids[0], ids[1]]
+    assert c.post("/gtd/api/order", json={"grp": "recurring", "ids": new}).json()["ok"]
+    assert [x["id"] for x in c.get("/gtd/api/candidates").json()["recurring"]] == new
+    # 새 항목은 맨 아래, 사라진 항목은 순서 표에서 지운다
+    rec = fake["groups"]["recurring"]
+    rec.insert(0, {"rule": "recurring", "id": "ReCuNEW00000", "title": "새 수시", "where": "🔁 수시", "notes": "",
+                   "cts": _t.time(), "mts": _t.time()})
+    rec[:] = [x for x in rec if x["id"] != ids[0]]
+    assert [x["id"] for x in c.get("/gtd/api/candidates").json()["recurring"]] == [ids[2], ids[1], "ReCuNEW00000"]
+    with get_conn() as conn:
+        left = {r[0] for r in conn.execute("SELECT item_id FROM gtd_order WHERE grp = 'recurring'")}
+    assert left == {ids[2], ids[1]}
+    # 회차도 같은 방식(묶음마다 따로)
+    c.post("/gtd/api/order", json={"grp": "daily", "ids": ["ToDay1234567", TID]})
+    assert [x["id"] for x in c.get("/gtd/api/candidates").json()["daily"]] == ["ToDay1234567", TID]
+    # 잘못된 묶음·id 는 거절
+    assert c.post("/gtd/api/order", json={"grp": "x", "ids": []}).status_code == 400
+    assert c.post("/gtd/api/order", json={"grp": "inbox", "ids": ["../x"]}).status_code == 400

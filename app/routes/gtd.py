@@ -277,10 +277,49 @@ def gtd_candidates(force: int = 0):
     with get_conn() as conn:
         done_list = [_action_row(r) for r in conn.execute(
             "SELECT * FROM gtd_action WHERE day = ? AND undone_at IS NULL ORDER BY id", (today,))]
+    lists = _apply_order({"daily": daily, "suggest": sug, "inbox": inbox, "projects": projects,
+                          "recurring": recurring})
     return {"ok": True, "source": data["source"], "at": data["at"], "age": data.get("age", 0),
-            "daily": daily, "done_list": done_list,
-            "suggest": sug, "inbox": inbox, "projects": projects, "recurring": recurring,
-            "counts": counts, "done_today": len(done)}
+            **lists, "done_list": done_list, "counts": counts, "done_today": len(done)}
+
+
+ORDER_GROUPS = ("daily", "suggest", "inbox", "projects", "recurring")
+
+
+def _apply_order(lists: dict) -> dict:
+    """끌어서 정한 순서(gtd_order)대로. 순서가 없는 새 항목은 원래 순서 그대로 맨 아래.
+    지금 목록에 없는 id 는 순서에서 지운다(사라진 할 일 정리). 처리한 항목도 목록에서 빠지므로 함께 지워진다."""
+    with get_conn() as conn:
+        rows = conn.execute("SELECT grp, item_id, pos FROM gtd_order").fetchall()
+        pos: dict = {}
+        for r in rows:
+            pos.setdefault(r["grp"], {})[r["item_id"]] = r["pos"]
+        gone = [(g, i) for g, m in pos.items() if g in lists
+                for i in m if i not in {x["id"] for x in lists[g]}]
+        if gone:
+            conn.executemany("DELETE FROM gtd_order WHERE grp = ? AND item_id = ?", gone)
+    out = {}
+    for g, items in lists.items():
+        m = pos.get(g) or {}
+        big = len(m) + 1
+        out[g] = [x for _, x in sorted(enumerate(items), key=lambda t: (m.get(t[1]["id"], big), t[0]))]
+    return out
+
+
+@router.post("/gtd/api/order")
+async def gtd_order(request: Request):
+    """한 묶음의 순서를 통째로 바꾼다(화면에서 끌어 놓은 뒤 그 묶음의 남은 항목 id 를 차례대로)."""
+    body = await _body(request)
+    grp, ids = body.get("grp"), body.get("ids")
+    if grp not in ORDER_GROUPS or not isinstance(ids, list) or len(ids) > 600 \
+            or not all(isinstance(i, str) and (gtd.valid_id(i) or gtd.sug_id(i) is not None) for i in ids):
+        return _err("순서 자료가 올바르지 않습니다.")
+    ids = list(dict.fromkeys(ids))
+    with get_conn() as conn:
+        conn.execute("DELETE FROM gtd_order WHERE grp = ?", (grp,))
+        conn.executemany("INSERT INTO gtd_order (grp, item_id, pos) VALUES (?, ?, ?)",
+                         [(grp, i, n) for n, i in enumerate(ids)])
+    return {"ok": True, "n": len(ids)}
 
 
 PICK_N, PICK_GAP_DAYS = 2, 7

@@ -416,6 +416,14 @@ CREATE TABLE IF NOT EXISTS gtd_inbox_pick (
     PRIMARY KEY (day, things_id)
 );
 
+-- GTD 묶음 안 순서(끌어서 바꾼 것). Things 는 스크립트로 순서를 못 정해 여기 둔다. 없는 항목은 원래 순서로 맨 아래(2026-12-20)
+CREATE TABLE IF NOT EXISTS gtd_order (
+    grp TEXT NOT NULL,
+    item_id TEXT NOT NULL,
+    pos INTEGER NOT NULL,
+    PRIMARY KEY (grp, item_id)
+);
+
 -- 날마다 Inbox·후보 개수(후보를 읽을 때 그날 값을 덮어쓴다). Inbox 추이 그래프용.
 CREATE TABLE IF NOT EXISTS gtd_inbox_snap (
     day TEXT PRIMARY KEY,
