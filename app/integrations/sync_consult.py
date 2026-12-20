@@ -271,12 +271,14 @@ def main(argv=None):
             return 1
         running = plan_path.with_suffix(".running.json")
         plan_path.rename(running)             # 잠금 안에서 먼저 치워 같은 배치안을 두 번 쓰지 않게
-        plan = json.loads(running.read_text(encoding="utf-8"))
-        last = max([p["slot"].split("/")[0] for it in plan["items"] for p in it["plan"]] + [now.date().isoformat()])
-        slots = se.read_slots(blocks_db, now.date(), date.fromisoformat(last))
         try:
+            plan = json.loads(running.read_text(encoding="utf-8"))
+            last = max([p["slot"].split("/")[0] for it in plan["items"] for p in it["plan"]]
+                       + [now.date().isoformat()])
+            slots = se.read_slots(blocks_db, now.date(), date.fromisoformat(last))
             res = commit(plan, slots, sa.SixblockWriter(a.base_url), ThingsMaker())
         finally:
+            # 실패한 할 일이 있어도 다시 쓰지 않는다(이미 만든 것이 겹쳐 생김). 결과의 '실패'를 보고 새 배치안으로
             running.rename(plan_path.with_suffix(".done.json"))
     finally:
         lock.close()
