@@ -1,5 +1,6 @@
 # 테스트 격리 장치. 실제 DB(~/6block-data)·실제 .env·운영 서버(8000)를 절대 건드리지 않게 막는다.
 import os
+import gc
 import pathlib
 import shutil
 import sqlite3
@@ -154,6 +155,9 @@ def guard_real_data():
 @pytest.fixture
 def fresh_db():
     """빈 DB 를 새로 만들고 초기화한다. 테스트끼리 상태가 새지 않게 한다."""
+    # 앞 테스트가 예외로 끝나며 닫지 못한 연결이 지운 DB 의 -shm 을 붙잡고 있으면, 같은 이름으로 새로 만든 DB 에서
+    # WAL 을 켤 때 'disk I/O error' 가 가끔 난다(2026-12-20, 연도 극단값 시험). 지우기 전에 남은 연결을 거둔다.
+    gc.collect()
     for suffix in ("", "-wal", "-shm"):
         pathlib.Path(str(TEST_DB) + suffix).unlink(missing_ok=True)
     db._settings_cache = None
