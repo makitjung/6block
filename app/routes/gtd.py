@@ -1075,16 +1075,27 @@ def _place_sync(tid, keys, src, grp, summary):
         except Exception as ex:
             return _err(f"칸에 넣지 못했습니다. {ex}", 409)
         detail = gtd_place.label(plan)
-        # 이 할 일에 걸린 승인 대기 배치안은 '다른 칸'을 고른 것이므로 안 하기로 적는다(같은 /sync 함수)
-        from app.routes import sync as sync_routes
-        for p in gtd_place.pending(tid):
-            sync_routes._decide(p["pid"], "rejected")
+        keys_done = [p["slot"] for p in plan]
         try:
             with get_conn() as conn:
                 row = _record(conn, tid, {"name": title}, {"action": "place"}, detail, summary, "",
-                              {"slots": [p["slot"] for p in plan]}, src, grp)
+                              {"slots": keys_done}, src, grp)
         except Exception as ex:
-            return _err(f"칸에는 넣었지만 처리 기록을 저장하지 못했습니다({type(ex).__name__}). {detail}", 500)
+            # 기록이 없으면 되돌릴 길이 없으므로 방금 넣은 칸을 비운다(Codex 검토 1)
+            try:
+                left = gtd_place.unplace(tid, keys_done, _place_writer())
+                note = "넣은 칸은 다시 비웠습니다." if not left else f"비우지 못한 칸: {', '.join(left)}"
+            except Exception as ex2:
+                note = f"넣은 칸을 비우지도 못했습니다({ex2}). 6블록에서 {detail} 를 확인해 주세요."
+            return _err(f"처리 기록을 저장하지 못했습니다({type(ex).__name__}). {note}", 500)
+        # 이 할 일에 걸린 승인 대기 배치안은 '다른 칸'을 고른 것이므로 안 하기로 적는다(같은 /sync 함수).
+        # 실패해도 배치는 끝났고, 남은 대기안은 칸이 차 있어 실행기가 쓰지 않는다
+        try:
+            from app.routes import sync as sync_routes
+            for pp in gtd_place.pending(tid):
+                sync_routes._decide(pp["pid"], "rejected")
+        except Exception:
+            pass
     return {"ok": True, "action": _action_row(row), "plan": plan}
 
 
