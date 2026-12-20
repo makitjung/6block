@@ -34,6 +34,8 @@ def fake(monkeypatch, client):
         it = st.get(args[1])
         if op == "complete":
             it["status"] = "completed"
+        elif op == "set-when":
+            it.update(activation=args[2] + "T00:00:00+09:00")
         elif op == "rename":
             it["name"] = args[2]
         elif op == "move":
@@ -219,3 +221,60 @@ def test_location_of():
 def test_화면이_뜬다(fake):
     r = fake["client"].get("/gtd")
     assert r.status_code == 200 and "gtd.js?v=" in r.text and 'href="/gtd"' in r.text
+
+
+def test_뒤에_또_처리했으면_앞의_것은_되돌리지_않는다(fake):
+    c = fake["client"]
+    a1 = c.post("/gtd/api/act", json={"id": TID, "action": "someday"}).json()["action"]["id"]
+    a2 = c.post("/gtd/api/act", json={"id": TID, "action": "move", "to": "project:U30"}).json()["action"]["id"]
+    assert c.post(f"/gtd/api/undo/{a1}").status_code == 409
+    assert c.post(f"/gtd/api/undo/{a2}").json()["ok"]
+    assert c.post(f"/gtd/api/undo/{a1}").json()["ok"]
+    assert fake["st"][TID]["list"] == "Inbox"
+
+
+def test_처리_뒤_Things_에서_제목을_고쳤으면_되돌리지_않는다(fake):
+    c = fake["client"]
+    a = c.post("/gtd/api/act", json={"id": TID, "action": "next_action", "title": "전화하기",
+                                     "to": "project:U10"}).json()["action"]["id"]
+    fake["st"][TID]["name"] = "손으로 고친 제목"
+    assert c.post(f"/gtd/api/undo/{a}").status_code == 409
+    assert fake["st"][TID]["name"] == "손으로 고친 제목"
+
+
+def test_날짜가_잡혀_있던_것은_되돌릴_때_날짜도_되살린다(fake):
+    c = fake["client"]
+    future = (gtd.now_kst() + timedelta(days=3)).date()
+    fake["st"][TID].update(list="Upcoming", activation=f"{(future - timedelta(days=1)).isoformat()}T15:00:00.000Z")
+    a = c.post("/gtd/api/act", json={"id": TID, "action": "someday"}).json()["action"]["id"]
+    c.post(f"/gtd/api/undo/{a}")
+    assert ("set-when", TID, future.isoformat()) in fake["calls"]
+
+
+def test_완료된_할_일은_휴지통으로도_보내지_않는다(fake):
+    fake["st"][TID]["status"] = "completed"
+    assert fake["client"].post("/gtd/api/act", json={"id": TID, "action": "trash"}).status_code == 409
+
+
+def test_새_할_일_id_를_모르면_되돌렸다고_적지_않는다(fake, monkeypatch):
+    c = fake["client"]
+    orig = gtd.things_cmd
+    monkeypatch.setattr(gtd, "things_cmd", lambda *a: {"ok": True} if a[0] == "add" else orig(*a))
+    a = c.post("/gtd/api/act", json={"id": PID, "action": "add_next", "title": "상자 사기"}).json()["action"]["id"]
+    r = c.post(f"/gtd/api/undo/{a}")
+    assert r.status_code == 502 and "직접 지워" in r.json()["error"]
+
+
+def test_같은_이름_프로젝트가_둘이면_옮기지_않는다(fake, monkeypatch):
+    monkeypatch.setattr(gtd, "projects_and_areas", lambda: {"projects": ["집", "집"], "areas": []})
+    r = fake["client"].post("/gtd/api/act", json={"id": TID, "action": "move", "to": "project:집"})
+    assert r.status_code == 502 and fake["calls"] == []
+
+
+def test_기록_저장에_실패하면_Things_를_원래대로_돌린다(fake, monkeypatch):
+    def boom(*a, **k):
+        raise RuntimeError("disk full")
+    monkeypatch.setattr(gtd_routes, "_record", boom)
+    r = fake["client"].post("/gtd/api/act", json={"id": TID, "action": "complete"})
+    assert r.status_code == 500 and "원래대로 돌렸습니다" in r.json()["error"]
+    assert fake["st"][TID]["status"] == "open"

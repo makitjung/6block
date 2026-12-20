@@ -213,11 +213,39 @@ def _chat_sync(tid: str, text: str, rule: str, age: int):
             _CHAT_BUSY.discard(tid)
 
 
+def _old_when(snap: dict) -> str:
+    """처리 전 '언제 할지' 날짜(KST YYYY-MM-DD). 오늘 이후로 잡혀 있던 것만(지난 날짜는 위치로 복원된다)."""
+    a = snap.get("activation")
+    if not a:
+        return ""
+    try:
+        d = datetime.fromisoformat(a.replace("Z", "+00:00")).astimezone(gtd.KST).date()
+    except ValueError:
+        return ""
+    return d.isoformat() if d > gtd.now_kst().date() else ""
+
+
+def _check_place(to: str):
+    """같은 이름의 프로젝트·영역이 둘 이상이면 이름만으로는 어디로 갈지 몰라 멈춘다(Codex 검토 6)."""
+    kind, _, name = (to or "").partition(":")
+    if kind not in ("project", "area"):
+        return
+    pa = gtd.projects_and_areas()
+    names = pa.get("projects" if kind == "project" else "areas", [])
+    if names.count(name) > 1:
+        raise GtdError(f"'{name}' 이름이 Things 에 둘 이상 있어 옮기지 않았습니다. 이름을 하나로 바꿔 주세요.")
+
+
 def _apply(rec: dict, tid: str, snap: dict) -> tuple[str, dict]:
-    """처리 하나를 Things 에 반영하고 (사람이 읽는 내용, 되돌리기 정보) 를 준다."""
+    """처리 하나를 Things 에 반영하고 (사람이 읽는 내용, 되돌리기 정보) 를 준다.
+
+    되돌리기 정보에는 처리 전 제목·위치·날짜와, 처리 뒤 있어야 할 제목(new_title)을 남긴다.
+    """
     a = rec["action"]
-    old_loc = gtd.location_of(snap)
-    undo = {"old_title": snap["name"], "old_loc": old_loc}
+    undo = {"old_title": snap["name"], "old_loc": gtd.location_of(snap), "old_when": _old_when(snap),
+            "new_title": snap["name"]}
+    if a in ("next_action", "move"):
+        _check_place(rec.get("to", ""))
     if a == "complete":
         gtd.things_cmd("complete", tid)
         return "완료 처리", undo
@@ -226,15 +254,19 @@ def _apply(rec: dict, tid: str, snap: dict) -> tuple[str, dict]:
         try:
             if rec.get("to"):
                 gtd.things_cmd("move", tid, rec["to"])
-        except GtdError:
-            gtd.things_cmd("rename", tid, snap["name"])   # 옮기기에 실패하면 제목도 원래대로
+        except GtdError as ex:
+            try:
+                gtd.things_cmd("rename", tid, snap["name"])   # 옮기기에 실패하면 제목도 원래대로
+            except GtdError:
+                raise GtdError(f"{ex} 제목은 '{rec['title']}' 로 바뀐 채 남았습니다. Things 에서 확인해 주세요.") from None
             raise
+        undo["new_title"] = rec["title"]
         return f"→ '{rec['title']}' · {rec.get('to', '')}", undo
     if a == "add_next":
         if snap.get("kind") != "project":
             raise GtdError("다음 행동 추가는 프로젝트에만 할 수 있습니다.")
         d = gtd.things_cmd("add", rec["title"], "--to", snap["name"])
-        undo["new_id"] = d.get("id")
+        undo["new_id"] = d.get("id") or ""
         return f"프로젝트에 '{rec['title']}' 추가", undo
     if a == "set_when":
         gtd.things_cmd("set-when", tid, rec["date"])
@@ -249,6 +281,41 @@ def _apply(rec: dict, tid: str, snap: dict) -> tuple[str, dict]:
         gtd.things_cmd("trash", tid)
         return "Things 휴지통으로", undo
     return "이번엔 넘어감", undo     # skip: Things 는 그대로(정기 회차면 오후로 이월된다)
+
+
+def _revert(a: str, tid: str, undo: dict):
+    """처리를 되돌린다. 위치를 먼저 돌리고 날짜·제목을 맞춘다. 중간에 실패하면 한 일을 밝혀 알린다."""
+    done = []
+    try:
+        if a == "complete":
+            gtd.reopen(tid)
+            return
+        if a == "add_next":
+            if not undo.get("new_id"):
+                raise GtdError("새로 만든 할 일의 id 를 몰라 지우지 못했습니다. Things 에서 직접 지워 주세요.")
+            gtd.things_cmd("trash", undo["new_id"])
+            return
+        if a == "skip":
+            return
+        gtd.things_cmd("move", tid, undo["old_loc"])
+        done.append("위치")
+        if undo.get("old_when"):
+            gtd.things_cmd("set-when", tid, undo["old_when"])
+            done.append("날짜")
+        if a == "next_action":
+            gtd.things_cmd("rename", tid, undo["old_title"])
+    except GtdError as ex:
+        raise GtdError(f"{ex}" + (f" ({'·'.join(done)}은 되돌렸습니다)" if done else "")) from None
+
+
+def _record(conn, tid, snap, rec, detail, summary, rule, undo):
+    now = gtd.now_kst()
+    cur = conn.execute(
+        "INSERT INTO gtd_action (ts, day, things_id, title, action, detail, summary, rule, undo_json) "
+        "VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)",
+        (now.isoformat(timespec="seconds"), now.date().isoformat(), tid, snap["name"],
+         rec["action"], detail, summary, rule, json.dumps(undo, ensure_ascii=False)))
+    return conn.execute("SELECT * FROM gtd_action WHERE id = ?", (cur.lastrowid,)).fetchone()
 
 
 @router.post("/gtd/api/act")
@@ -271,19 +338,23 @@ def _act_sync(tid: str, rec: dict, rule: str, summary: str):
             snap = gtd.snapshot(tid)
             if not snap or snap.get("list") == "Trash":
                 return _err("Things 에서 이 할 일을 찾지 못했습니다(이미 처리했을 수 있습니다).", 404)
-            if snap.get("status") != "open" and rec["action"] != "trash":
+            # 완료·취소된 것은 어떤 처리도 하지 않는다(휴지통으로 보내면 완료 상태를 되돌릴 길이 없다)
+            if snap.get("status") != "open":
                 return _err("이미 완료·취소된 할 일입니다.", 409)
             detail, undo = _apply(rec, tid, snap)
         except GtdError as ex:
             return _err(str(ex), 502)
-        now = gtd.now_kst()
-        with get_conn() as conn:
-            cur = conn.execute(
-                "INSERT INTO gtd_action (ts, day, things_id, title, action, detail, summary, rule, undo_json) "
-                "VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)",
-                (now.isoformat(timespec="seconds"), now.date().isoformat(), tid, snap["name"],
-                 rec["action"], detail, summary, rule, json.dumps(undo, ensure_ascii=False)))
-            row = conn.execute("SELECT * FROM gtd_action WHERE id = ?", (cur.lastrowid,)).fetchone()
+        try:
+            with get_conn() as conn:
+                row = _record(conn, tid, snap, rec, detail, summary, rule, undo)
+        except Exception as ex:
+            # 기록을 못 남기면 되돌릴 길도 없으니, Things 쪽을 곧바로 원래대로 돌린다(Codex 검토 3)
+            try:
+                _revert(rec["action"], tid, undo)
+                note = "Things 는 원래대로 돌렸습니다."
+            except GtdError as ex2:
+                note = f"Things 를 원래대로 돌리지도 못했습니다: {ex2}"
+            return _err(f"처리 기록을 저장하지 못했습니다({type(ex).__name__}). {note}", 500)
         return {"ok": True, "action": _action_row(row)}
 
 
@@ -292,23 +363,29 @@ def gtd_undo(aid: int):
     with _WRITE_LOCK:
         with get_conn() as conn:
             r = conn.execute("SELECT * FROM gtd_action WHERE id = ?", (aid,)).fetchone()
+            later = r and conn.execute(
+                "SELECT 1 FROM gtd_action WHERE things_id = ? AND id > ? AND undone_at IS NULL "
+                "AND action <> 'skip'", (r["things_id"], aid)).fetchone()
         if not r or r["undone_at"]:
             return _err("되돌릴 처리가 없습니다.", 404)
         if r["day"] != _today():
             return _err("오늘 처리한 것만 되돌릴 수 있습니다.", 409)
+        if later:
+            return _err("이 할 일은 그 뒤에 또 처리했습니다. 최근 처리부터 되돌려 주세요.", 409)
         undo = json.loads(r["undo_json"] or "{}")
         tid, a = r["things_id"], r["action"]
+        # 처리 뒤 Things 에서 제목을 손댔으면 덮어쓰지 않는다(Codex 검토 5)
+        if a not in ("complete", "add_next", "skip", "trash"):
+            try:
+                cur = gtd.snapshot(tid)
+            except GtdError as ex:
+                return _err(str(ex), 503)
+            if not cur:
+                return _err("Things 에서 이 할 일을 찾지 못해 되돌리지 않았습니다.", 404)
+            if undo.get("new_title") and cur["name"] != undo["new_title"]:
+                return _err("처리 뒤 Things 에서 제목이 바뀌어 되돌리지 않았습니다.", 409)
         try:
-            if a == "complete":
-                gtd.reopen(tid)
-            elif a == "next_action":
-                gtd.things_cmd("rename", tid, undo["old_title"])
-                gtd.things_cmd("move", tid, undo["old_loc"])
-            elif a == "add_next":
-                if undo.get("new_id"):
-                    gtd.things_cmd("trash", undo["new_id"])
-            elif a in ("set_when", "someday", "move", "trash"):
-                gtd.things_cmd("move", tid, undo["old_loc"])
+            _revert(a, tid, undo)
         except GtdError as ex:
             return _err(f"되돌리지 못했습니다. {ex}", 502)
         with get_conn() as conn:
