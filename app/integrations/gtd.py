@@ -79,11 +79,11 @@ function run(argv) {
   const ts = d => d ? d.getTime() / 1000 : 0;
   const P = T.projects, pid = P.id(), pn = P.name(), pst = P.status(), isProj = new Set(pid);
   const bulk = (L, withProj) => { const id = L.id(); if (!id.length) return [];
-    const nm = L.name(), cr = L.creationDate(), md = L.modificationDate(), no = L.notes();
+    const nm = L.name(), cr = L.creationDate(), md = L.modificationDate(), no = L.notes(), tg = L.tagNames();
     return id.map((x, i) => { if (isProj.has(x)) return null;
       let pj = null;
       if (withProj) { try { const p = L.byId(x).project(); pj = p ? p.name() : null; } catch (e) {} }
-      return [x, nm[i], ts(cr[i]), ts(md[i]), (no[i] || "").slice(0, 300), pj]; }).filter(Boolean); };
+      return [x, nm[i], ts(cr[i]), ts(md[i]), (no[i] || "").slice(0, 300), pj, tg[i] || ""]; }).filter(Boolean); };
   const out = {today: bulk(T.lists.byName("Today").toDos, true), projects: [], recurring: []};
   pid.forEach((id, i) => { if (pst[i] !== "open") return;
     if (pn[i] === rec) { out.recurring = bulk(P.byId(id).toDos, false); return; }
@@ -110,7 +110,8 @@ def _load_extra() -> dict:
     d = json.loads(r.stdout)
     item = lambda rule, x, where: {"rule": rule, "id": x[0], "title": x[1], "where": where, "cts": int(x[2] or 0),
                                    "mts": int(x[3] or 0), "notes": re.sub(r"\s+", " ", re.sub(r"<[^>]+>", " ", x[4] or "")).strip()[:80]}
-    today = [item("today", x, f"프로젝트:{x[5]}" if x[5] else "Today") for x in d["today"]]
+    today = [dict(item("today", x, f"프로젝트:{x[5]}" if x[5] else "Today"), tags=x[6] if len(x) > 6 else "")
+             for x in d["today"]]
     recurring = [item("recurring", x, RECURRING_PROJECT) for x in d["recurring"]]
     projects = [dict(item("project", x, f"영역:{x[5] or '-'}"), open_todos=[{"id": a, "name": b} for a, b in x[6]],
                      open_n=x[7]) for x in d["projects"]]
