@@ -103,7 +103,16 @@ def encode_things_date(s: str) -> int:
 
 
 def _ro(path) -> sqlite3.Connection:
-    c = sqlite3.connect(f"file:{path}?mode=ro", uri=True)
+    # 서버가 WAL 을 정리하는 순간 읽기 전용 열기가 드물게 실패한다(2026-12-20 확인): 잠깐 쉬고 다시 연다
+    for i in range(3):
+        try:
+            c = sqlite3.connect(f"file:{path}?mode=ro", uri=True)
+            c.execute("SELECT 1 FROM sqlite_master LIMIT 1")
+            break
+        except sqlite3.OperationalError:
+            if i == 2:
+                raise
+            time.sleep(0.5)
     c.row_factory = sqlite3.Row
     return c
 
