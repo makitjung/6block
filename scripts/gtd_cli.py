@@ -84,7 +84,7 @@ def candidates(force=False):
 
 
 def _line(c, g):
-    bits = [c["id"], c["title"]]
+    bits = [c["id"], c["title"] or "(제목 없음)"]
     if g == "daily":
         bits.append(c.get("where") or "")
         bits.append("해결 · " + c.get("done_label", "") if c.get("state") == "done" else "남음")
