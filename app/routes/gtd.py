@@ -470,7 +470,8 @@ def _act_sync(tid: str, rec: dict, rule: str, summary: str):
         except Exception as ex:
             # 기록을 못 남기면 되돌릴 길도 없으니, Things 쪽을 곧바로 원래대로 돌린다(Codex 검토 3)
             try:
-                note = ("Things 는 원래대로 돌렸습니다. " + _revert(rec["action"], tid, undo)).strip()
+                warn = _revert(rec["action"], tid, undo)
+                note = "Things 처리는 원래대로 돌렸습니다." + (f" 다만 {warn}" if warn else "")
             except GtdError as ex2:
                 note = f"Things 를 원래대로 돌리지도 못했습니다: {ex2}"
             return _err(f"처리 기록을 저장하지 못했습니다({type(ex).__name__}). {note}", 500)
@@ -498,7 +499,7 @@ def _sug_add(r: dict, rec: dict, summary: str = "") -> tuple[str, str]:
     where = "Inbox" if to == "inbox" else name
     if not new_id:
         # 할 일은 생겼을 수 있으니 제안은 수락으로 적어 두 번 넣지 않게 한다(되돌리기는 막힌다, Codex 검토 A1)
-        return "", f"'{title}' → Inbox(새 id 를 못 받아 되돌릴 수 없음, Things 확인)"
+        return "", f"'{title}' → {where}(새 id 를 못 받아 되돌릴 수 없음, Things 확인)"
     if kind == "area":
         try:
             gtd.things_cmd("move", new_id, to)
@@ -534,14 +535,20 @@ def _act_suggest(sid: int, rec: dict, summary: str):
 
         def rollback(stage: str):
             note = []
+            # Things 에 할 일이 남아 있으면(지우지 못했거나 id 를 모름) 제안을 되살리지 않는다.
+            # 되살리면 다시 눌러 같은 할 일이 두 번 생긴다(Codex 검토 2회차 1·2)
+            left = a == "accept" and not undo.get("new_id")
             if undo.get("new_id"):
                 try:
                     gtd.things_cmd("trash", undo["new_id"])
                     note.append("Things 에 넣은 할 일은 휴지통으로 보냈습니다.")
                 except GtdError as ex2:
+                    left = True
                     note.append(f"Things 에 넣은 할 일을 지우지 못했습니다: {ex2}")
+            if left:
+                note.append("Things 에 넣은 할 일이 남아 있을 수 있어, 두 번 넣지 않도록 제안은 되살리지 않았습니다.")
             # 상태 저장이 실패했거나 기록이 실패했으면 제안을 새 것으로 되살린다(이미 new 면 아무 일도 없다)
-            if stage in ("decide", "record"):
+            if stage in ("decide", "record") and not left:
                 try:
                     c = _sconn()
                     try:
