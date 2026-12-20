@@ -394,3 +394,49 @@ def test_메뉴_배지는_회차에서_처리_안_한_수(fake):
     assert gtd_routes.gtd_today_count() == 1   # 처리하면 바로 준다
     page = c.get("/gtd").text
     assert 'class="nav-badge gtd-badge"' in page and "오늘 처리할 일 1건" in page
+
+
+def test_대화_처리는_chat_으로_남고_배지와_요약_숫자가_같이_준다(fake):
+    c = fake["client"]
+    c.get("/gtd/api/candidates")
+    assert c.get("/gtd/api/summary").json()["today"] == 2
+    r = c.post("/gtd/api/act", json={"id": TID, "action": "complete", "source": "chat",
+                                     "summary": "대화에서 끝냄"}).json()
+    assert r["ok"] and r["action"]["source"] == "chat"
+    assert c.get("/gtd/api/summary").json()["today"] == 1
+    h = c.get("/gtd/api/history").json()["items"]
+    assert h[0]["src"] == "chat" and h[0]["undoable"]
+    # 모르는 source 는 tab 으로 본다
+    c.post(f"/gtd/api/undo/{r['action']['id']}")
+    r2 = c.post("/gtd/api/act", json={"id": TID, "action": "complete", "source": "x"}).json()
+    assert r2["action"]["source"] == "tab"
+
+
+def test_CLI_는_같은_API_로_목록_처리_되돌리기를_한다(fake, monkeypatch):
+    import importlib.util
+    from pathlib import Path
+    spec = importlib.util.spec_from_file_location(
+        "gtd_cli", Path(__file__).resolve().parent.parent / "scripts" / "gtd_cli.py")
+    cli = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(cli)
+    c = fake["client"]
+
+    def call(method, path, body=None, timeout=150):
+        r = c.request(method, path, json=body)
+        d = r.json()
+        if r.status_code >= 400 or not d.get("ok", True):
+            raise cli.CliError(d.get("error") or f"HTTP {r.status_code}")
+        return d
+    monkeypatch.setattr(cli, "call", call)
+    out = cli.cmd_list(["회차"], {})
+    assert out.startswith("[회차] 남은 2 / 2건") and TID in out and "책 반납일정" not in out
+    assert "[프로젝트]" in cli.cmd_list(["all"], {})
+    msg = cli.cmd_act([TID, "완료"], {"summary": "대화에서 처리"})
+    assert msg.startswith("성공 #") and fake["st"][TID]["status"] == "completed"
+    aid = int(msg.split("#")[1].split()[0])
+    assert "대화" in cli.cmd_today([], {})
+    assert cli.cmd_undo([str(aid)], {}).startswith("되돌림")
+    assert fake["st"][TID]["status"] == "open"
+    with pytest.raises(cli.CliError):
+        cli.cmd_act([TID, "없는처리"], {})
+    assert cli.main(["list", "없는묶음"]) == 2

@@ -196,6 +196,12 @@ def gtd_view(request: Request):
         "active": "gtd", "model": _model(), "models": gtd.MODELS})
 
 
+@router.get("/gtd/api/summary")
+def gtd_summary():
+    """알림용 가벼운 숫자: 오늘 회차 남은 수(메모리 값)와 새 제안 수. Things 를 읽지 않는다."""
+    return {"ok": True, "today": gtd_today_count(), "suggest": len(_sug_cards())}
+
+
 @router.get("/gtd/api/candidates")
 def gtd_candidates(force: int = 0):
     try:
@@ -255,6 +261,7 @@ def _action_row(r) -> dict:
     return {"id": r["id"], "ts": r["ts"], "day": r["day"], "things_id": r["things_id"],
             "title": r["title"], "action": r["action"], "kind": KIND_LABEL.get(r["action"], r["action"]),
             "detail": r["detail"] or "", "summary": r["summary"] or "", "undone": bool(r["undone_at"]),
+            "source": r["source"] if "source" in r.keys() else "tab",
             "undoable": not r["undone_at"] and r["day"] == _today()}
 
 
@@ -527,13 +534,13 @@ def _revert_main(a: str, tid: str, undo: dict):
         raise GtdError(f"{ex}" + (f" ({'·'.join(done)}은 되돌렸습니다)" if done else "")) from None
 
 
-def _record(conn, tid, snap, rec, detail, summary, rule, undo):
+def _record(conn, tid, snap, rec, detail, summary, rule, undo, source="tab"):
     now = gtd.now_kst()
     cur = conn.execute(
-        "INSERT INTO gtd_action (ts, day, things_id, title, action, detail, summary, rule, undo_json) "
-        "VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)",
+        "INSERT INTO gtd_action (ts, day, things_id, title, action, detail, summary, rule, undo_json, source) "
+        "VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
         (now.isoformat(timespec="seconds"), now.date().isoformat(), tid, snap["name"],
-         rec["action"], detail, summary, rule, json.dumps(undo, ensure_ascii=False)))
+         rec["action"], detail, summary, rule, json.dumps(undo, ensure_ascii=False), source))
     return conn.execute("SELECT * FROM gtd_action WHERE id = ?", (cur.lastrowid,)).fetchone()
 
 
@@ -549,16 +556,17 @@ async def gtd_act(request: Request):
         return _err("처리 내용이 올바르지 않습니다(제목·날짜·옮길 곳을 확인해 주세요).")
     from starlette.concurrency import run_in_threadpool
     summary = " ".join(str(body.get("summary") or "").split())[:300]
+    source = "chat" if body.get("source") == "chat" else "tab"   # 대화의 GTD CLI 는 chat
     if sid is not None:
-        return await run_in_threadpool(_act_suggest, sid, rec, summary)
+        return await run_in_threadpool(_act_suggest, sid, rec, summary, source)
     parent = ""
     if rec.get("target"):
         # 프로젝트 상담에서 고른 남은 할 일 하나에 한다. 소속 확인은 쓰기 잠금 안에서(Codex 검토 2)
         parent, tid = tid, rec.pop("target")
-    return await run_in_threadpool(_act_sync, tid, rec, str(body.get("rule") or "")[:20], summary, parent)
+    return await run_in_threadpool(_act_sync, tid, rec, str(body.get("rule") or "")[:20], summary, parent, source)
 
 
-def _act_sync(tid: str, rec: dict, rule: str, summary: str, parent: str = ""):
+def _act_sync(tid: str, rec: dict, rule: str, summary: str, parent: str = "", source: str = "tab"):
     with _WRITE_LOCK:
         if parent:
             try:
@@ -582,7 +590,7 @@ def _act_sync(tid: str, rec: dict, rule: str, summary: str, parent: str = ""):
                     if summary and rec["action"] not in ("trash", "skip", "recurring_done") else "")
         try:
             with get_conn() as conn:
-                row = _record(conn, tid, snap, rec, detail, summary, rule, undo)
+                row = _record(conn, tid, snap, rec, detail, summary, rule, undo, source)
         except Exception as ex:
             # 기록을 못 남기면 되돌릴 길도 없으니, Things 쪽을 곧바로 원래대로 돌린다(Codex 검토 3)
             try:
@@ -630,7 +638,7 @@ def _sug_add(r: dict, rec: dict, summary: str = "") -> tuple[str, str]:
     return new_id, f"'{title}' → {where}" + (f" · {d}" if d else "")
 
 
-def _act_suggest(sid: int, rec: dict, summary: str):
+def _act_suggest(sid: int, rec: dict, summary: str, source: str = "tab"):
     """제안 카드 처리: accept 는 Things 에 새 할 일을 넣고 제안을 수락으로, reject 는 거절로 적는다."""
     tid = f"sg{sid}"
     a = rec["action"]
@@ -690,7 +698,7 @@ def _act_suggest(sid: int, rec: dict, summary: str):
         snap = {"name": r["title"]}
         try:
             with get_conn() as conn:
-                row = _record(conn, tid, snap, rec, detail, summary, "suggest", undo)
+                row = _record(conn, tid, snap, rec, detail, summary, "suggest", undo, source)
         except Exception as ex:
             return _err(f"처리 기록을 저장하지 못했습니다({type(ex).__name__}). {rollback('record')}", 500)
         return {"ok": True, "action": _action_row(row)}
@@ -870,7 +878,7 @@ def gtd_history(q: str = "", kind: str = "all", offset: int = 0, limit: int = 60
     offset = max(0, offset)
     like = "%" + q.strip().replace("\\", "\\\\").replace("%", "\\%").replace("_", "\\_") + "%"
     # 이 탭의 처리(되돌린 것 제외) + Things 에서 바로 완료한 것(Logbook). 이 탭에서 완료한 건은 한 번만 센다.
-    sql = ("SELECT 'gtd' AS src, id, ts, day, things_id, title, action, detail, summary, undone_at "
+    sql = ("SELECT CASE source WHEN 'chat' THEN 'chat' ELSE 'gtd' END AS src, id, ts, day, things_id, title, action, detail, summary, undone_at "
            "FROM gtd_action WHERE undone_at IS NULL AND (title LIKE ? ESCAPE '\\' OR summary LIKE ? ESCAPE '\\')")
     args = [like, like]
     if kinds:
@@ -890,5 +898,5 @@ def gtd_history(q: str = "", kind: str = "all", offset: int = 0, limit: int = 60
               "things_id": r["things_id"], "title": r["title"], "action": r["action"],
               "kind": KIND_LABEL.get(r["action"], r["action"]), "detail": r["detail"] or "",
               "summary": r["summary"] or "",
-              "undoable": r["src"] == "gtd" and r["day"] == _today()} for r in rows[:limit]]
+              "undoable": r["src"] != "things" and r["day"] == _today()} for r in rows[:limit]]
     return {"ok": True, "items": items, "more": len(rows) > limit}

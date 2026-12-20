@@ -1,0 +1,232 @@
+# 대화(Claude)에서 GTD 탭과 똑같이 할 일 목록을 보고 처리·되돌리는 명령줄 도구(6블록 서버 API 를 그대로 부른다)
+"""처리는 모두 6블록 서버(127.0.0.1:8000)의 GTD API 로 한다. 그래서 기록·배지·되돌리기·Things 메모 요약이
+GTD 탭에서 한 것과 같고, 처리 내역에는 '대화'(source=chat)로 남는다. 표준 라이브러리만 쓴다.
+
+  gtd_cli.py list [회차|제안|inbox|프로젝트|수시|all] [--json] [--force]   묶음별 후보(기본 회차)
+  gtd_cli.py show <id> [--json]                                           한 건 자세히(메모·제안 근거·최근 처리)
+  gtd_cli.py act <id> <처리> [--title T] [--date YYYY-MM-DD] [--to 곳] [--target 할일id] [--summary "요약"] [--json]
+  gtd_cli.py undo <처리번호> [--json]                                      오늘 처리한 것 되돌리기
+  gtd_cli.py today [--json]                                               오늘 처리 내역(되돌리기 번호 포함)
+  gtd_cli.py summary [--json]                                             오늘 회차 남은 수·새 제안 수(가벼움)
+
+처리: complete(완료) next_action(다음행동, --title) add_next(추가, --title [--date]) set_when(날짜, --date)
+     someday(언젠가) move(이동, --to list:|project:|area:) trash(삭제) skip(넘김) recurring_done(했음, 수시만)
+     제안(sg…)은 accept(수락, [--to inbox|project:|area:] [--title] [--date]) reject(거절)
+프로젝트의 남은 할 일은 act <프로젝트id> <처리> --target <할일id>, 프로젝트에 새 할 일은 act <프로젝트id> add_next.
+"""
+import json
+import os
+import sys
+import urllib.error
+import urllib.parse
+import urllib.request
+
+BASE = os.environ.get("GTD_URL", "http://127.0.0.1:8000").rstrip("/")
+GROUPS = {"회차": "daily", "daily": "daily", "today": "daily",
+          "제안": "suggest", "suggest": "suggest",
+          "inbox": "inbox", "인박스": "inbox",
+          "프로젝트": "projects", "projects": "projects", "project": "projects",
+          "수시": "recurring", "recurring": "recurring", "all": "all"}
+ORDER = ("daily", "suggest", "inbox", "projects", "recurring")
+NAME = {"daily": "회차", "suggest": "제안", "inbox": "Inbox", "projects": "프로젝트", "recurring": "수시"}
+ACTIONS = {"완료": "complete", "다음행동": "next_action", "추가": "add_next", "날짜": "set_when",
+           "언젠가": "someday", "이동": "move", "삭제": "trash", "넘김": "skip", "했음": "recurring_done",
+           "수락": "accept", "거절": "reject"}
+OPTS = ("--title", "--date", "--to", "--target", "--summary", "--rule")
+
+
+class CliError(Exception):
+    pass
+
+
+def call(method, path, body=None, timeout=150):
+    data = json.dumps(body).encode() if body is not None else None
+    req = urllib.request.Request(BASE + path, data=data, method=method,
+                                 headers={"Content-Type": "application/json"} if data else {})
+    try:
+        with urllib.request.urlopen(req, timeout=timeout) as r:
+            out = json.loads(r.read().decode() or "{}")
+    except urllib.error.HTTPError as ex:
+        try:
+            out = json.loads(ex.read().decode() or "{}")
+        except ValueError:
+            out = {}
+        raise CliError(out.get("error") or f"HTTP {ex.code}") from None
+    except (urllib.error.URLError, TimeoutError, OSError) as ex:
+        raise CliError(f"6블록 서버에 닿지 않습니다({BASE}): {getattr(ex, 'reason', ex)}") from None
+    if not out.get("ok", True):
+        raise CliError(out.get("error") or "실패")
+    return out
+
+
+def parse(argv):
+    """위치 인자와 --옵션 값을 나눈다. 값이 필요한 옵션은 다음 칸을 값으로 먹는다."""
+    pos, opt = [], {}
+    i = 0
+    while i < len(argv):
+        a = argv[i]
+        if a in OPTS:
+            if i + 1 >= len(argv):
+                raise CliError(f"{a} 뒤에 값이 필요합니다.")
+            opt[a[2:]] = argv[i + 1]
+            i += 2
+            continue
+        if a.startswith("--"):
+            opt[a[2:]] = True
+        else:
+            pos.append(a)
+        i += 1
+    return pos, opt
+
+
+def candidates(force=False):
+    return call("GET", "/gtd/api/candidates" + ("?force=1" if force else ""))
+
+
+def _line(c, g):
+    bits = [c["id"], c["title"]]
+    if g == "daily":
+        bits.append(c.get("where") or "")
+        bits.append("해결 · " + c.get("done_label", "") if c.get("state") == "done" else "남음")
+    elif g == "projects":
+        n = c.get("open_n", 0)
+        bits.append(f"남은 할 일 {n}" if n else "다음 행동 없음")
+    elif g == "recurring":
+        s = c.get("since")
+        bits.append("한 번도 안 함" if s is None else f"마지막 {c.get('last_done')} ({s}일 전)")
+    else:
+        bits.append(c.get("where") or "")
+        bits.append(f"{c.get('age', 0)}일째")
+    if c.get("notes"):
+        bits.append("메모: " + " ".join(c["notes"].split())[:80])
+    return "\t".join(b for b in bits if b)
+
+
+def cmd_list(pos, opt):
+    want = GROUPS.get((pos[0] if pos else "회차").lower())
+    if not want:
+        raise CliError("묶음은 회차·제안·inbox·프로젝트·수시·all 가운데 하나입니다.")
+    d = candidates(bool(opt.get("force")))
+    groups = ORDER if want == "all" else (want,)
+    if opt.get("json"):
+        out = {g: d.get(g, []) for g in groups}
+        out["counts"] = d.get("counts", {})
+        return out
+    return render(d, groups)
+
+
+def render(d, groups):
+    """후보 응답 하나를 묶음별 사람이 읽는 줄로(한 번 읽은 것을 여러 묶음에 쓴다)."""
+    lines = []
+    for g in groups:
+        items = d.get(g, [])
+        head = f"[{NAME[g]}] {len(items)}건"
+        if g == "daily":
+            left = sum(1 for c in items if c.get("state") != "done")
+            head = f"[회차] 남은 {left} / {len(items)}건"
+        lines.append(head)
+        for c in items:
+            lines.append(_line(c, g))
+            if g == "projects":
+                lines += [f"  └ {t['id']}\t{t['name']}" for t in c.get("open_todos", [])]
+    return "\n".join(lines)
+
+
+def cmd_show(pos, opt):
+    if not pos:
+        raise CliError("show <id>")
+    d = call("GET", "/gtd/api/item/" + urllib.parse.quote(pos[0], safe=""))
+    if opt.get("json"):
+        return {k: d[k] for k in ("item", "actions", "chat") if k in d}
+    it = d.get("item") or {}
+    lines = [f"{it.get('name', '')}  ({it.get('kind', '')} · {it.get('list') or it.get('project') or it.get('area') or ''})"]
+    if it.get("notes"):
+        lines.append("메모/근거:\n" + it["notes"][:1500])
+    for t in it.get("open_todos") or []:
+        lines.append(f"  └ {t['id']}\t{t['name']}")
+    for a in (d.get("actions") or [])[:5]:
+        lines.append(f"처리 #{a['id']} {a['ts'][5:16]} {a['kind']} {a['detail']}" + (" (되돌림)" if a["undone"] else ""))
+    return "\n".join(lines)
+
+
+def _rule_of(tid):
+    """처리 기록의 '규칙'(어느 묶음에서 했나)을 후보에서 찾는다. 못 찾으면 chat."""
+    try:
+        d = candidates()
+    except CliError:
+        return "chat"
+    for g in ORDER:
+        for c in d.get(g, []):
+            if c["id"] == tid:
+                return c.get("rule") or {"projects": "project", "recurring": "recurring"}.get(g, g)
+    return "chat"
+
+
+def cmd_act(pos, opt):
+    if len(pos) < 2:
+        raise CliError("act <id> <처리> [옵션]")
+    tid, action = pos[0], ACTIONS.get(pos[1], pos[1])
+    body = {"id": tid, "action": action, "source": "chat",
+            "summary": opt.get("summary") or "", "rule": opt.get("rule") or _rule_of(tid)}
+    for k in ("title", "date", "to", "target"):
+        if k in opt:
+            body[k] = opt[k]
+    d = call("POST", "/gtd/api/act", body)
+    a = d["action"]
+    if opt.get("json"):
+        return d
+    msg = f"성공 #{a['id']} {a['kind']} '{a['title']}'" + (f" → {a['detail']}" if a.get("detail") else "")
+    if d.get("warn"):
+        msg += f"\n주의: {d['warn']}"
+    return msg + f"\n되돌리기: gtd_cli.py undo {a['id']}"
+
+
+def cmd_undo(pos, opt):
+    if not pos or not pos[0].isdigit():
+        raise CliError("undo <처리번호(숫자)>")
+    d = call("POST", f"/gtd/api/undo/{int(pos[0])}")
+    if opt.get("json"):
+        return d
+    a = d["action"]
+    return f"되돌림 #{a['id']} {a['kind']} '{a['title']}'" + (f"\n주의: {d['warn']}" if d.get("warn") else "")
+
+
+def cmd_today(pos, opt):
+    d = call("GET", "/gtd/api/history?limit=100")
+    items = [x for x in d.get("items", []) if x.get("undoable")]
+    if opt.get("json"):
+        return items
+    src = {"chat": "대화", "gtd": "GTD 탭"}
+    return "\n".join([f"오늘 처리 {len(items)}건"] + [
+        f"#{x['id']}\t{x['ts'][11:16]}\t{src.get(x['src'], x['src'])}\t{x['kind']}\t{x['title']}"
+        + (f"\t{x['detail']}" if x["detail"] else "") for x in items])
+
+
+def cmd_summary(pos, opt):
+    d = call("GET", "/gtd/api/summary", timeout=10)
+    return d if opt.get("json") else f"회차 남은 {d['today']}건 · 새 제안 {d['suggest']}건"
+
+
+CMDS = {"list": cmd_list, "show": cmd_show, "act": cmd_act, "undo": cmd_undo,
+        "today": cmd_today, "summary": cmd_summary}
+
+
+def main(argv):
+    if not argv or argv[0] not in CMDS:
+        print(__doc__)
+        return 1
+    try:
+        pos, opt = parse(argv[1:])
+        out = CMDS[argv[0]](pos, opt)
+    except CliError as ex:
+        if "--json" in argv:
+            print(json.dumps({"ok": False, "error": str(ex)}, ensure_ascii=False))
+        else:
+            print(f"실패 {ex}")
+        return 2
+    print(json.dumps(out, ensure_ascii=False, indent=1) if not isinstance(out, str) else out)
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main(sys.argv[1:]))

@@ -25,7 +25,7 @@ SCHEMA_PATH = Path(__file__).parent / "schema.sql"
 # PRAGMA table_info 8회와 조건 검사 20여 개를 다시 돌리지 않기 위함이다.
 # .sql 덤프에는 user_version 이 담기지 않으므로, 옛 백업을 복원하면 0에서 시작해
 # 마이그레이션이 처음부터 한 번 더 돈다(그래서 복원 호환성은 그대로다).
-SCHEMA_VERSION = 10
+SCHEMA_VERSION = 11
 
 
 def uid_from_created(created: str | None) -> str:
@@ -264,6 +264,10 @@ def _migrate(conn: sqlite3.Connection):
         "WHERE block_label IN ('점심', '저녁') AND category_id IS NULL "
         "AND EXISTS (SELECT 1 FROM categories WHERE name = '기타')"
     )
+    # GTD 처리를 어디서 했는지(tab · chat). 대화의 GTD CLI 처리를 탭과 구분해 보인다.
+    gtd_cols = {r[1] for r in conn.execute("PRAGMA table_info(gtd_action)").fetchall()}
+    if "source" not in gtd_cols:
+        conn.execute("ALTER TABLE gtd_action ADD COLUMN source TEXT NOT NULL DEFAULT 'tab'")
 
 
 def _next_no(conn, kind: str) -> int:

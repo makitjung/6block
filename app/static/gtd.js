@@ -611,7 +611,7 @@
             }
             html += `<div class="gtd-hrow"><span class="gtd-k"><i style="background:${KIND_COLOR[x.action] || 'var(--border-strong)'}"></i>${esc(x.kind)}</span>
                 <div class="gtd-ht">${esc(x.title)}${x.detail || x.summary ? `<div class="gtd-hd">${esc(x.detail)}${x.summary ? ' · ' + esc(x.summary) : ''}</div>` : ''}</div>
-                <div class="gtd-hr">${x.src === 'things' ? 'Things' : 'GTD 탭'} ${esc((x.ts || '').slice(11, 16))}${x.undoable ? ` <button type="button" data-undo="${x.id}">되돌리기</button>` : ''}</div></div>`;
+                <div class="gtd-hr">${x.src === 'things' ? 'Things' : x.src === 'chat' ? '대화' : 'GTD 탭'} ${esc((x.ts || '').slice(11, 16))}${x.undoable ? ` <button type="button" data-undo="${x.id}">되돌리기</button>` : ''}</div></div>`;
         });
         box.innerHTML = html;
     }
