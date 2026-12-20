@@ -58,7 +58,7 @@ def live_mode(latest_path, now_ts: float | None = None, fresh_sec: int = 1200) -
     import time
     try:
         st = os.stat(latest_path)
-        if (now_ts or time.time()) - st.st_mtime > fresh_sec:
+        if abs((now_ts or time.time()) - st.st_mtime) > fresh_sec:   # 시계가 어긋난 미래 파일도 낡은 것으로
             return ""
         return json.loads(open(latest_path, encoding="utf-8").read()).get("mode", "shadow")
     except (OSError, ValueError):
