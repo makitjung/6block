@@ -8,7 +8,7 @@
     <key>WorkingDirectory</key>
     <string>__PROJECT_DIR__</string>
 
-    <!-- 연동 엔진 쓰기 모드: 직접 고친 것은 자동 전파, 새 배치·쪼개기는 /sync 승인함에. 되돌리기는 --apply 를 --shadow 로 바꾸고 다시 읽힘 -->
+    <!-- 연동 엔진 쓰기 모드: 직접 고친 것은 자동 전파, 새 배치·쪼개기는 /sync 승인함에. 되돌리기는 'apply' 옵션 를 'shadow' 옵션 로 바꾸고 다시 읽힘 -->
     <key>ProgramArguments</key>
     <array>
         <string>__PROJECT_DIR__/launchd/bin/6블록-연동</string>
@@ -39,7 +39,7 @@
         <string>ko_KR.UTF-8</string>
         <key>LC_ALL</key>
         <string>ko_KR.UTF-8</string>
-        <!-- 실제 쓰기 허락(없으면 --apply 가 거절하고 끝남) -->
+        <!-- 실제 쓰기 허락(없으면 'apply' 옵션 가 거절하고 끝남) -->
         <key>SIXBLOCK_SYNC_WRITE</key>
         <string>1</string>
     </dict>
