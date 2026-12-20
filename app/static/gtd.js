@@ -135,11 +135,10 @@
     function recCardHTML(x) {
         if (S.editing === x.id) return recFormHTML(x);
         return `<div class="gtd-rec" data-rid="${esc(x.id)}">
-            <div class="gtd-rec-b"><div class="gtd-ct">${esc(x.title || '(제목 없음)')}</div>
-            ${x.notes ? `<div class="gtd-cn">${esc(x.notes)}</div>` : ''}</div>
-            <div class="gtd-rec-a">
-                <button type="button" data-re="edit" data-id="${esc(x.id)}" aria-label="고치기: ${esc(x.title)}">고치기</button>
-                <button type="button" data-re="trash" data-id="${esc(x.id)}" aria-label="삭제: ${esc(x.title)}">삭제</button></div>
+            <div class="gtd-rec-b"><div class="gtd-rec-t">${esc(x.title || '(제목 없음)')}</div>
+            ${x.notes ? `<div class="gtd-rec-n">${esc(x.notes)}</div>` : ''}</div>
+            <button type="button" class="gtd-rec-e" data-re="edit" data-id="${esc(x.id)}" aria-label="고치기: ${esc(x.title)}" title="고치기">
+                <svg viewBox="0 0 16 16" width="14" height="14" aria-hidden="true"><path d="M11.3 2.3a1.4 1.4 0 0 1 2 2L5.6 12 2.5 13.5 4 10.4z" fill="none" stroke="currentColor" stroke-width="1.4" stroke-linejoin="round"/></svg></button>
         </div>`;
     }
 
@@ -149,7 +148,8 @@
             <label><span>제목</span><input name="title" maxlength="200" required value="${esc(x.title || '')}"></label>
             <label><span>메모(선택)</span><textarea name="notes" rows="3" maxlength="2000">${esc(x.full_notes != null ? x.full_notes : '')}</textarea></label>
             <div class="gtd-recf-a"><button type="submit" class="is-primary">${x.id === 'new' ? '추가' : '저장'}</button>
-            <button type="button" data-re="cancel">취소</button></div>
+            <button type="button" data-re="cancel">취소</button>
+            ${x.id === 'new' ? '' : `<button type="button" class="is-del" data-re="trash" data-id="${esc(x.id)}">삭제</button>`}</div>
         </form>`;
     }
 
@@ -169,13 +169,11 @@
 
     function renderCards() {
         $$('.gtd-seg [role="tab"]').forEach((b) => b.setAttribute('aria-selected', String(b.dataset.g === S.group)));
-        const sy = $('#gtd-sync');
-        if (sy) sy.hidden = S.group !== 'suggest';
         const items = openOf(S.group);
         items.forEach((x) => { x._g = S.group; });
         const done = doneOf(S.group);
         const box = $('#gtd-cards');
-        if (!items.length && !done.length && S.group !== 'recurring') {
+        if (!items.length && !done.length && S.group !== 'recurring' && S.group !== 'daily') {
             const msg = { daily: '오늘 회차 항목과 Things Today 가 비었습니다(도서 반납은 뺍니다).',
                 inbox: 'Inbox 가 비었습니다.', projects: '진행 중인 프로젝트가 없습니다.', recurring: "Things '🔁 수시' 프로젝트에 할 일이 없습니다.",
                 suggest: '새 제안이 없습니다(매일 05:30 에 기록을 보고 만듭니다).' }[S.group];
@@ -183,9 +181,14 @@
             return;
         }
         const head = S.group === 'recurring'
-            ? `<p class="gtd-sdhead">시간 날 때 수시로 할 작업 · 여기서 고치면 Things '🔁 수시'에 바로 반영됩니다</p>
-               ${S.editing === 'new' ? recFormHTML({ id: 'new', title: '', full_notes: '' }) : '<button type="button" class="gtd-recadd" data-re="add">+ 할 일 추가</button>'}` : '';
-        box.innerHTML = head + (items.length ? items.map(cardHTML).join('') : `<p class="gtd-empty">${S.group === 'recurring' ? "'🔁 수시' 에 할 일이 없습니다." : '남은 것이 없습니다.'}</p>`) + doneBlock(done);
+            ? `<div class="gtd-rechead"><p class="gtd-sdhead">시간 날 때 수시로 할 작업 · 고치면 Things '🔁 수시'에 바로 반영</p>
+               <button type="button" class="gtd-rec-e is-add" data-re="add" aria-label="수시 할 일 추가" title="추가">+</button></div>
+               ${S.editing === 'new' ? recFormHTML({ id: 'new', title: '', full_notes: '' }) : ''}` : '';
+        // 회차 묶음: 남은 할 일 바로 아래에 '칸 배치 승인함' 한 줄(누르면 /sync)
+        const syn = +(box.dataset.syncN || 0);
+        const sync = S.group === 'daily'
+            ? `<a class="gtd-sync${syn ? '' : ' is-zero'}" href="/sync"><span>6블록 칸 배치 승인함 · 대기 <b>${syn}</b>건 →</span></a>` : '';
+        box.innerHTML = head + (items.length ? items.map(cardHTML).join('') : `<p class="gtd-empty">${S.group === 'recurring' ? "'🔁 수시' 에 할 일이 없습니다." : '남은 것이 없습니다.'}</p>`) + sync + doneBlock(done);
         S.justDone = null;
     }
 
@@ -201,6 +204,7 @@
             const d = await postJSON('/gtd/api/recurring', { op: 'trash', id });
             if (!d.ok) { btn.disabled = false; toast(d.error); return; }
             S.data.recurring = listOf('recurring').filter((y) => y.id !== id);
+            S.editing = null;
             toast(`삭제했습니다(Things 휴지통): ${x.title}`);
             updateCounts(); renderCards();
             return;

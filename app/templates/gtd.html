@@ -34,8 +34,7 @@
             <button type="button" role="tab" data-g="projects" aria-selected="false">프로젝트 <b data-c="projects"></b></button>
             <button type="button" role="tab" data-g="recurring" aria-selected="false">수시 <b data-c="recurring"></b></button>
         </div>
-        {% set sy_n = sync_new_count() %}<a class="gtd-sync" id="gtd-sync" href="/sync" hidden>6블록 칸 배치 승인함{% if sy_n %} · 기다리는 제안 {{ sy_n }}건{% endif %} →</a>
-        <div class="gtd-cards" id="gtd-cards" aria-live="polite">
+        <div class="gtd-cards" id="gtd-cards" aria-live="polite" data-sync-n="{{ sync_new_count() }}">
             <p class="gtd-empty">Things 에서 후보를 읽는 중…</p>
         </div>
         <p class="gtd-foot" id="gtd-foot"></p>
@@ -223,18 +222,24 @@
 .gtd-pt:hover { background: var(--surface-hover); border-color: var(--accent); }
 .gtd-parent { font: inherit; font-size: 12.5px; color: var(--accent); background: none; border: 0; padding: 0 0 2px; cursor: pointer; text-align: left; }
 .gtd-sdhead { font-size: 12.5px; color: var(--text-muted); padding: 0 2px 4px; margin: 0; }
-/* 수시 목록: 보기 + 바로 편집(추가·고치기·삭제) */
-.gtd-rec { display: flex; align-items: flex-start; gap: 10px; padding: 10px 12px; border: 1px solid var(--border); border-radius: var(--r-sm); background: var(--surface); }
+/* 수시 목록: 한 줄 행(제목·메모 말줄임) + 오른쪽 작은 연필, 추가는 머리의 '+', 삭제는 고치기 칸 안 */
+.gtd-rechead { display: flex; align-items: center; gap: 8px; }
+.gtd-rechead .gtd-sdhead { flex: 1; padding-bottom: 0; }
+.gtd-rec { display: flex; align-items: center; gap: 6px; padding: 6px 4px 6px 12px; border: 1px solid var(--border); border-radius: var(--r-sm); background: var(--surface); }
 .gtd-rec-b { flex: 1; min-width: 0; }
-.gtd-rec-a { flex: none; display: flex; gap: 6px; }
-.gtd-rec-a button, .gtd-recf-a button, .gtd-recadd { font: inherit; font-size: 12.5px; min-height: 32px; padding: 4px 10px; border: 1px solid var(--border-strong); border-radius: var(--r-sm); background: var(--surface); color: var(--text); cursor: pointer; }
-.gtd-rec-a button[data-re="trash"] { color: var(--danger, #d23b3b); }
-.gtd-recadd { width: 100%; border-style: dashed; color: var(--accent); min-height: 38px; margin-bottom: 2px; }
+.gtd-rec-t { font-size: 14px; font-weight: 600; color: var(--text); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.gtd-rec-n { font-size: 12px; color: var(--text-muted); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.gtd-rec-e { flex: none; width: 40px; height: 40px; display: grid; place-items: center; border: 0; background: none; color: var(--text-muted); border-radius: 50%; cursor: pointer; font: inherit; font-size: 20px; line-height: 1; }
+.gtd-rec-e:hover, .gtd-rec-e:focus-visible { color: var(--accent); background: var(--accent-soft); }
+.gtd-rec-e.is-add { color: var(--accent); }
 .gtd-recf { display: flex; flex-direction: column; gap: 8px; padding: 10px 12px; border: 1px solid var(--accent); border-radius: var(--r-sm); background: var(--accent-soft); }
 .gtd-recf label { display: flex; flex-direction: column; gap: 3px; font-size: 12px; color: var(--text-muted); }
 .gtd-recf input, .gtd-recf textarea { font: inherit; font-size: 14px; color: var(--text); background: var(--surface); border: 1px solid var(--border-strong); border-radius: var(--r-sm); padding: 7px 9px; }
 .gtd-recf-a { display: flex; gap: 6px; }
+.gtd-recf-a button { font: inherit; font-size: 12.5px; min-height: 34px; padding: 4px 12px; border: 1px solid var(--border-strong); border-radius: var(--r-sm); background: var(--surface); color: var(--text); cursor: pointer; }
 .gtd-recf-a .is-primary { background: var(--accent); color: #fff; border-color: var(--accent); }
+.gtd-recf-a .is-del { margin-left: auto; color: var(--danger); border-color: var(--danger); }
+
 /* 오늘 처리한 것: 묶음 맨 아래에 흐리게, 체크·처리 종류·시각·되돌리기 */
 .gtd-donehead { font-size: 12px; font-weight: 600; color: var(--text-muted); margin: 10px 2px 2px; padding-top: 8px; border-top: 1px dashed var(--border); }
 .gtd-donec { display: flex; align-items: center; gap: 10px; padding: 8px 10px; border: 1px solid var(--border); border-radius: var(--r-sm); background: var(--surface); opacity: .58; }
@@ -251,8 +256,11 @@
 .gtd-sum { display: flex; flex-direction: column; gap: 4px; font-size: 12px; color: var(--text-muted); }
 .gtd-sum textarea { font: inherit; font-size: 13.5px; color: var(--text); background: var(--surface); border: 1px solid var(--border); border-radius: var(--r-sm); padding: 6px 9px; resize: vertical; min-height: 40px; }
 .gtd-sum textarea:focus { outline: 2px solid var(--border-focus); outline-offset: -1px; }
-.gtd-sync { display: block; font-size: 13px; color: var(--accent); background: var(--accent-soft); border-radius: var(--r-md); padding: 8px 12px; margin-bottom: 8px; text-decoration: none; }
-.gtd-sync[hidden] { display: none; }
+/* 회차 목록 바로 아래 한 줄: 6블록 칸 배치 승인함(대기 0건이면 흐리게) */
+.gtd-sync { display: flex; align-items: center; gap: 8px; min-height: 36px; font-size: 13px; color: var(--accent); background: var(--accent-soft); border-radius: var(--r-md); padding: 6px 12px; text-decoration: none; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.gtd-sync span { overflow: hidden; text-overflow: ellipsis; }
+.gtd-sync b { font-weight: 700; }
+.gtd-sync.is-zero { color: var(--text-muted); background: var(--surface-hover, transparent); opacity: .7; }
 .gtd-sugw { display: flex; flex-direction: column; gap: 6px; }
 .gtd-sug-acts { display: flex; gap: 6px; padding-left: 2px; }
 .gtd-sug-acts button { font: inherit; font-size: 12.5px; border: 1px solid var(--border); background: var(--surface); color: var(--text-soft); border-radius: var(--r-pill); padding: 5px 12px; min-height: 32px; cursor: pointer; }
