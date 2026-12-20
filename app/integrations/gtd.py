@@ -266,6 +266,20 @@ def location_of(snap: dict) -> str:
 # ---------------------------------------------------------------------------
 # 쓰기(things.py)
 # ---------------------------------------------------------------------------
+def _last_json(out: str) -> dict:
+    """things.py 가 찍은 JSON 한 줄을 읽는다. 줄은 '\\n' 으로만 나눈다: str.splitlines() 는 메모 속
+    U+2028(줄 구분자)·U+0085 같은 글자에서도 잘라, 성공한 쓰기를 실패로 읽었다(2026-12-20 처리 #7)."""
+    if not out:
+        return {}
+    for text in (out, out.split("\n")[-1]):
+        try:
+            d = json.loads(text)
+            return d if isinstance(d, dict) else {}
+        except ValueError:
+            pass
+    return {}
+
+
 def things_cmd(*args: str, timeout: int = 70) -> dict:
     """things.py 하위명령 하나를 돌려 결과 JSON 을 준다. 실패면 GtdError."""
     try:
@@ -274,10 +288,7 @@ def things_cmd(*args: str, timeout: int = 70) -> dict:
     except subprocess.TimeoutExpired:
         raise GtdError("Things 쓰기가 늦어 멈췄습니다. Things 에서 결과를 확인해 주세요.") from None
     out = (r.stdout or "").strip() or (r.stderr or "").strip()
-    try:
-        d = json.loads(out.splitlines()[-1] if out else "{}")
-    except ValueError:
-        d = {}
+    d = _last_json(out)
     if r.returncode != 0 or not d.get("ok"):
         raise GtdError(f"Things 쓰기 실패: {(d.get('error') or out)[:200]}")
     drop_cache()

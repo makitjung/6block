@@ -601,3 +601,27 @@ def test_순서에_빈틈이_있어도_새_항목은_맨_아래(fake):
                          [("ReCu00000002", 0), ("ReCu00000000", 7)])
     assert [x["id"] for x in c.get("/gtd/api/candidates").json()["recurring"]] == \
         ["ReCu00000002", "ReCu00000000", "ReCu00000001"]
+
+
+def test_things_py_결과_JSON_은_메모_속_줄_구분자에도_한_덩어리로_읽는다(monkeypatch):
+    """U+2028·U+0085 가 든 메모를 set-notes 하면 성공 JSON 이 str.splitlines() 로 잘려 실패로 읽혔다(처리 #7)."""
+    import json as _j
+    import subprocess as _sp
+    val = "첫 줄 둘째\u0085셋째\n넷째"
+    ok_line = _j.dumps({"ok": True, "op": "set-notes", "id": "X", "value": val}, ensure_ascii=False)
+    assert " " in ok_line          # ensure_ascii=False 는 이 글자를 이스케이프하지 않는다
+    assert gtd._last_json(ok_line)["ok"] is True
+    assert gtd._last_json("경고 한 줄\n" + ok_line)["ok"] is True          # 앞에 다른 줄이 있어도 마지막 줄
+    assert gtd._last_json('{"ok": false, "error": "없음"}') == {"ok": False, "error": "없음"}
+    assert gtd._last_json("execution error: 실패") == {}                   # JSON 이 아니면 실패로
+    assert gtd._last_json("[1, 2]") == {} and gtd._last_json("") == {}
+    # 진짜 things_cmd 로(subprocess 만 가짜) 성공 JSON 이 성공으로 읽히는지
+    import sys as _sys
+    REAL = _sys.modules["conftest"].REAL  # pytest 가 이미 올린 conftest (다시 import 하면 DB 경로 고정이 풀린다)
+
+    class R:
+        returncode, stderr = 0, ""
+        stdout = ok_line + "\n"
+    monkeypatch.setattr(_sp, "run", lambda *a, **k: R())
+    monkeypatch.setattr(gtd, "drop_cache", lambda: None)
+    assert REAL["gtd.things_cmd"]("set-notes", "X", val)["ok"] is True
