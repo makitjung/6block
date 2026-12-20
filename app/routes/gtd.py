@@ -1,0 +1,433 @@
+# GTD 검토 탭: Things 후보를 카드로 보고, 할 일마다 Claude 와 상담해 단추로 처리하고, 처리 내역·주별 통계를 본다
+import json
+import threading
+import time
+from datetime import date, datetime, timedelta
+
+from fastapi import APIRouter, Request
+from fastapi.responses import JSONResponse
+
+from app.common import templates
+from app.db import get_conn, get_settings
+from app.integrations import gtd
+from app.integrations.gtd import GtdError
+
+router = APIRouter()
+
+# Things 쓰기는 한 줄로 세운다. 같은 단추를 두 번 눌러 두 번 옮기거나, 처리와 되돌리기가 엇갈리지 않게.
+_WRITE_LOCK = threading.Lock()
+# 상담은 할 일마다 하나씩만(같은 할 일에 답이 오기 전에 또 보내면 거절).
+_CHAT_BUSY: set[str] = set()
+_CHAT_LOCK = threading.Lock()
+
+KIND_LABEL = {"complete": "완료", "next_action": "다음 행동", "add_next": "다음 행동 추가",
+              "set_when": "날짜 지정", "someday": "Someday", "move": "이동", "trash": "삭제",
+              "skip": "넘김"}
+RULE_LABEL = {"inbox": "Inbox", "stalled": "다음 행동 없는 프로젝트", "stale": "오래 묵음"}
+STALE_SHOW = 30
+
+
+def _err(msg: str, code: int = 400):
+    return JSONResponse({"ok": False, "error": msg}, status_code=code)
+
+
+async def _body(request: Request) -> dict:
+    """JSON 본문. 비었거나 깨졌거나 객체가 아니면 빈 dict(잘못된 요청은 아래 검사에서 400 이 된다)."""
+    try:
+        d = await request.json()
+    except Exception:
+        return {}
+    return d if isinstance(d, dict) else {}
+
+
+def _today() -> str:
+    return gtd.now_kst().date().isoformat()
+
+
+def _model() -> str:
+    m = get_settings().get("gtd_model") or "sonnet"
+    return m if m in gtd.MODELS else "sonnet"
+
+
+def _age(x: dict) -> int:
+    ts = x.get("cts") if x.get("rule") == "inbox" else x.get("mts")
+    return max(0, int((time.time() - ts) // 86400)) if ts else 0
+
+
+def _card(x: dict, **extra) -> dict:
+    return {"id": x["id"], "title": x.get("title", ""), "where": x.get("where", ""),
+            "rule": x.get("rule", ""), "rule_label": RULE_LABEL.get(x.get("rule"), ""),
+            "age": _age(x), "notes": (x.get("notes") or "")[:80], **extra}
+
+
+@router.get("/gtd")
+def gtd_view(request: Request):
+    return templates.TemplateResponse(request, "gtd.html", {
+        "active": "gtd", "model": _model(), "models": gtd.MODELS})
+
+
+@router.get("/gtd/api/candidates")
+def gtd_candidates(force: int = 0):
+    try:
+        data = gtd.candidates(force=bool(force))
+    except GtdError as ex:
+        return _err(str(ex), 503)
+    today = _today()
+    groups = data["groups"]
+    with get_conn() as conn:
+        done = {r["things_id"]: r["action"] for r in conn.execute(
+            "SELECT things_id, action FROM gtd_action WHERE day = ? AND undone_at IS NULL", (today,))}
+        conn.execute(
+            "INSERT INTO gtd_inbox_snap (day, inbox, stalled, stale) VALUES (?, ?, ?, ?) "
+            "ON CONFLICT(day) DO UPDATE SET inbox = excluded.inbox, stalled = excluded.stalled, "
+            "stale = excluded.stale",
+            (today, len(groups["inbox"]), len(groups["stalled"]), len(groups["stale"])))
+    open_ids = {x["id"] for g in groups.values() for x in g}
+    daily = []
+    for x in gtd.daily_items(today):
+        # 정기 회차 항목은 처리했거나(이 탭 또는 Things 에서) 후보에서 빠졌으면 '해결'로 흐리게 둔다
+        state = ("done" if x["id"] in done or x["id"] not in open_ids else "open")
+        daily.append(_card(x, slot=x.get("slot"), state=state,
+                           done_label=KIND_LABEL.get(done.get(x["id"]), "Things 에서 처리")))
+    pick = lambda g, n=None: [_card(x) for x in groups[g] if x["id"] not in done][:n]
+    return {"ok": True, "source": data["source"], "at": data["at"], "daily": daily,
+            "inbox": pick("inbox"), "stalled": pick("stalled"), "stale": pick("stale", STALE_SHOW),
+            "counts": {k: len(v) for k, v in groups.items()}, "done_today": len(done)}
+
+
+def _chat_rows(conn, tid: str) -> list[dict]:
+    rows = []
+    for r in conn.execute("SELECT ts, role, text, recs FROM gtd_chat WHERE things_id = ? ORDER BY id",
+                          (tid,)):
+        rows.append({"ts": r["ts"], "role": r["role"], "text": r["text"],
+                     "recs": json.loads(r["recs"]) if r["recs"] else []})
+    return rows
+
+
+def _action_row(r) -> dict:
+    return {"id": r["id"], "ts": r["ts"], "day": r["day"], "things_id": r["things_id"],
+            "title": r["title"], "action": r["action"], "kind": KIND_LABEL.get(r["action"], r["action"]),
+            "detail": r["detail"] or "", "summary": r["summary"] or "", "undone": bool(r["undone_at"]),
+            "undoable": not r["undone_at"] and r["day"] == _today()}
+
+
+@router.get("/gtd/api/item/{tid}")
+def gtd_item(tid: str):
+    if not gtd.valid_id(tid):
+        return _err("잘못된 할 일 id")
+    try:
+        snap = gtd.snapshot(tid)
+    except GtdError as ex:
+        return _err(str(ex), 503)
+    with get_conn() as conn:
+        chat = _chat_rows(conn, tid)
+        acts = [_action_row(r) for r in conn.execute(
+            "SELECT * FROM gtd_action WHERE things_id = ? ORDER BY id DESC LIMIT 10", (tid,))]
+    return {"ok": True, "item": snap, "chat": chat, "actions": acts, "places": gtd.projects_and_areas()}
+
+
+def _today_slots(conn) -> str:
+    """상담 맥락용 오늘 6블록 요약(블록 이름·계획과 30분 칸 할 일). 읽기만 한다."""
+    today = _today()
+    lines = []
+    for b in conn.execute("SELECT id, block_label, name, start_time, end_time, plan_text FROM blocks "
+                          "WHERE date = ? AND is_core = 1 ORDER BY block_order", (today,)):
+        slots = [f"{s['start_time']} {s['do_text']}{' (끝)' if s['done'] else ''}"
+                 for s in conn.execute("SELECT start_time, do_text, done FROM slots WHERE block_id = ? "
+                                       "AND COALESCE(do_text, '') <> '' ORDER BY slot_index", (b["id"],))]
+        head = f"{b['block_label']} {b['start_time']}-{b['end_time']} {b['name'] or ''} {b['plan_text'] or ''}".strip()
+        lines.append(head + (" / " + ", ".join(slots) if slots else " / 빈 칸"))
+    return "\n".join(lines) or "(오늘 6블록 기록 없음)"
+
+
+def _prompt(snap: dict, rule: str, age: int, history: list[dict], conn) -> str:
+    pa = gtd.projects_and_areas()
+    now = gtd.now_kst()
+    item = {k: snap.get(k) for k in ("kind", "name", "project", "area", "list", "tags", "activation", "due")}
+    item["notes"] = (snap.get("notes") or "")[:1200]
+    if snap.get("open_todos") is not None:
+        item["open_todos"] = snap["open_todos"]
+    parts = [
+        f"지금: {now.strftime('%Y-%m-%d %H:%M')} ({'월화수목금토일'[now.weekday()]}요일)",
+        f"후보 규칙: {RULE_LABEL.get(rule, rule or '직접 고름')} · {age}일째",
+        "할 일(JSON 자료): " + json.dumps(item, ensure_ascii=False),
+        "옮길 수 있는 프로젝트: " + ", ".join(pa.get("projects", [])[:80]),
+        "영역: " + ", ".join(pa.get("areas", [])),
+        "오늘 6블록:\n" + _today_slots(conn),
+    ]
+    if history:
+        parts.append("지금까지 대화:\n" + "\n".join(
+            f"{'매킷' if h['role'] == 'user' else '너'}: {h['text']}" for h in history[-12:]))
+    else:
+        parts.append("처음 상담이다. 이 할 일을 어떻게 처리할지 추천해 달라.")
+    return "\n\n".join(parts)
+
+
+@router.post("/gtd/api/chat")
+async def gtd_chat(request: Request):
+    body = await _body(request)
+    tid = str(body.get("id") or "")
+    text = str(body.get("text") or "").strip()[:2000]
+    if not gtd.valid_id(tid):
+        return _err("잘못된 할 일 id")
+    from starlette.concurrency import run_in_threadpool
+    try:
+        age = max(0, min(int(body.get("age") or 0), 100000))
+    except (TypeError, ValueError):
+        age = 0
+    return await run_in_threadpool(_chat_sync, tid, text, str(body.get("rule") or "")[:20], age)
+
+
+def _chat_sync(tid: str, text: str, rule: str, age: int):
+    with _CHAT_LOCK:
+        if tid in _CHAT_BUSY:
+            return _err("이 할 일은 아직 답을 기다리는 중입니다.", 409)
+        _CHAT_BUSY.add(tid)
+    try:
+        try:
+            snap = gtd.snapshot(tid)
+        except GtdError as ex:
+            return _err(str(ex), 503)
+        if not snap:
+            return _err("Things 에서 이 할 일을 찾지 못했습니다(이미 처리했을 수 있습니다).", 404)
+        ts = gtd.now_kst().isoformat(timespec="seconds")
+        with get_conn() as conn:
+            if text:
+                conn.execute("INSERT INTO gtd_chat (things_id, ts, role, text) VALUES (?, ?, 'user', ?)",
+                             (tid, ts, text))
+            history = _chat_rows(conn, tid)
+            prompt = _prompt(snap, rule, age, history, conn)
+        try:
+            raw = gtd.claude(prompt, _model())
+        except GtdError as ex:
+            return _err(str(ex), 502)
+        reply, recs, summary = gtd.split_reply(raw)
+        ts2 = gtd.now_kst().isoformat(timespec="seconds")
+        with get_conn() as conn:
+            conn.execute("INSERT INTO gtd_chat (things_id, ts, role, text, recs) VALUES (?, ?, 'assistant', ?, ?)",
+                         (tid, ts2, reply, json.dumps({"recs": recs, "summary": summary}, ensure_ascii=False)))
+            chat = _chat_rows(conn, tid)
+        return {"ok": True, "chat": chat, "model": _model()}
+    finally:
+        with _CHAT_LOCK:
+            _CHAT_BUSY.discard(tid)
+
+
+def _apply(rec: dict, tid: str, snap: dict) -> tuple[str, dict]:
+    """처리 하나를 Things 에 반영하고 (사람이 읽는 내용, 되돌리기 정보) 를 준다."""
+    a = rec["action"]
+    old_loc = gtd.location_of(snap)
+    undo = {"old_title": snap["name"], "old_loc": old_loc}
+    if a == "complete":
+        gtd.things_cmd("complete", tid)
+        return "완료 처리", undo
+    if a == "next_action":
+        gtd.things_cmd("rename", tid, rec["title"])
+        try:
+            if rec.get("to"):
+                gtd.things_cmd("move", tid, rec["to"])
+        except GtdError:
+            gtd.things_cmd("rename", tid, snap["name"])   # 옮기기에 실패하면 제목도 원래대로
+            raise
+        return f"→ '{rec['title']}' · {rec.get('to', '')}", undo
+    if a == "add_next":
+        if snap.get("kind") != "project":
+            raise GtdError("다음 행동 추가는 프로젝트에만 할 수 있습니다.")
+        d = gtd.things_cmd("add", rec["title"], "--to", snap["name"])
+        undo["new_id"] = d.get("id")
+        return f"프로젝트에 '{rec['title']}' 추가", undo
+    if a == "set_when":
+        gtd.things_cmd("set-when", tid, rec["date"])
+        return f"{rec['date']} 에 할 일로", undo
+    if a == "someday":
+        gtd.things_cmd("move", tid, "list:Someday")
+        return "Someday 로", undo
+    if a == "move":
+        gtd.things_cmd("move", tid, rec["to"])
+        return f"{rec['to']} 로 옮김", undo
+    if a == "trash":
+        gtd.things_cmd("trash", tid)
+        return "Things 휴지통으로", undo
+    return "이번엔 넘어감", undo     # skip: Things 는 그대로(정기 회차면 오후로 이월된다)
+
+
+@router.post("/gtd/api/act")
+async def gtd_act(request: Request):
+    body = await _body(request)
+    tid = str(body.get("id") or "")
+    if not gtd.valid_id(tid):
+        return _err("잘못된 할 일 id")
+    rec = gtd.clean_rec(body)
+    if not rec:
+        return _err("처리 내용이 올바르지 않습니다(제목·날짜·옮길 곳을 확인해 주세요).")
+    from starlette.concurrency import run_in_threadpool
+    return await run_in_threadpool(_act_sync, tid, rec, str(body.get("rule") or "")[:20],
+                                   str(body.get("summary") or "")[:200])
+
+
+def _act_sync(tid: str, rec: dict, rule: str, summary: str):
+    with _WRITE_LOCK:
+        try:
+            snap = gtd.snapshot(tid)
+            if not snap or snap.get("list") == "Trash":
+                return _err("Things 에서 이 할 일을 찾지 못했습니다(이미 처리했을 수 있습니다).", 404)
+            if snap.get("status") != "open" and rec["action"] != "trash":
+                return _err("이미 완료·취소된 할 일입니다.", 409)
+            detail, undo = _apply(rec, tid, snap)
+        except GtdError as ex:
+            return _err(str(ex), 502)
+        now = gtd.now_kst()
+        with get_conn() as conn:
+            cur = conn.execute(
+                "INSERT INTO gtd_action (ts, day, things_id, title, action, detail, summary, rule, undo_json) "
+                "VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)",
+                (now.isoformat(timespec="seconds"), now.date().isoformat(), tid, snap["name"],
+                 rec["action"], detail, summary, rule, json.dumps(undo, ensure_ascii=False)))
+            row = conn.execute("SELECT * FROM gtd_action WHERE id = ?", (cur.lastrowid,)).fetchone()
+        return {"ok": True, "action": _action_row(row)}
+
+
+@router.post("/gtd/api/undo/{aid}")
+def gtd_undo(aid: int):
+    with _WRITE_LOCK:
+        with get_conn() as conn:
+            r = conn.execute("SELECT * FROM gtd_action WHERE id = ?", (aid,)).fetchone()
+        if not r or r["undone_at"]:
+            return _err("되돌릴 처리가 없습니다.", 404)
+        if r["day"] != _today():
+            return _err("오늘 처리한 것만 되돌릴 수 있습니다.", 409)
+        undo = json.loads(r["undo_json"] or "{}")
+        tid, a = r["things_id"], r["action"]
+        try:
+            if a == "complete":
+                gtd.reopen(tid)
+            elif a == "next_action":
+                gtd.things_cmd("rename", tid, undo["old_title"])
+                gtd.things_cmd("move", tid, undo["old_loc"])
+            elif a == "add_next":
+                if undo.get("new_id"):
+                    gtd.things_cmd("trash", undo["new_id"])
+            elif a in ("set_when", "someday", "move", "trash"):
+                gtd.things_cmd("move", tid, undo["old_loc"])
+        except GtdError as ex:
+            return _err(f"되돌리지 못했습니다. {ex}", 502)
+        with get_conn() as conn:
+            conn.execute("UPDATE gtd_action SET undone_at = ? WHERE id = ?",
+                         (gtd.now_kst().isoformat(timespec="seconds"), aid))
+            row = conn.execute("SELECT * FROM gtd_action WHERE id = ?", (aid,)).fetchone()
+    return {"ok": True, "action": _action_row(row)}
+
+
+# ---------------------------------------------------------------------------
+# 처리 내역·통계
+# ---------------------------------------------------------------------------
+_log_state = {"at": 0.0, "source": "", "error": "", "n": 0}
+_log_lock = threading.Lock()
+LOG_TTL = 600
+
+
+def sync_logbook(force: bool = False) -> dict:
+    """Things Logbook 을 gtd_logbook 에 덧붙인다(처음엔 전부). 10분에 한 번만 실제로 읽는다."""
+    with _log_lock:
+        if not force and time.time() - _log_state["at"] < LOG_TTL:
+            return _log_state
+        try:
+            rows, src = gtd.logbook()
+        except GtdError as ex:
+            _log_state.update(at=time.time(), error=str(ex))
+            return _log_state
+        with get_conn() as conn:
+            for tid, title, ep, st in rows:
+                dt = datetime.fromtimestamp(ep, gtd.KST)
+                conn.execute(
+                    "INSERT INTO gtd_logbook (things_id, title, status, done_at, day) VALUES (?, ?, ?, ?, ?) "
+                    "ON CONFLICT(things_id) DO UPDATE SET title = excluded.title, status = excluded.status, "
+                    "done_at = excluded.done_at, day = excluded.day",
+                    (tid, title, st, dt.isoformat(timespec="seconds"), dt.date().isoformat()))
+            # 완료를 되돌려 Logbook 에서 빠진 것은 사본에서도 뺀다(읽은 목록에 없는 최근 30일분만)
+            have = {r[0] for r in rows}
+            since = (gtd.now_kst().date() - timedelta(days=30)).isoformat()
+            for (tid,) in conn.execute("SELECT things_id FROM gtd_logbook WHERE day >= ?", (since,)).fetchall():
+                if tid not in have:
+                    conn.execute("DELETE FROM gtd_logbook WHERE things_id = ?", (tid,))
+        _log_state.update(at=time.time(), source=src, error="", n=len(rows))
+        return _log_state
+
+
+STAT_KINDS = ("complete", "next_action", "set_when", "someday", "move", "trash")
+
+
+def _monday(d: date) -> date:
+    return d - timedelta(days=d.weekday())
+
+
+@router.get("/gtd/api/stats")
+def gtd_stats(weeks: int = 12, refresh: int = 0):
+    weeks = max(4, min(weeks, 52))
+    st = sync_logbook(force=bool(refresh))
+    today = gtd.now_kst().date()
+    first = _monday(today) - timedelta(weeks=weeks - 1)
+    wk = {(first + timedelta(weeks=i)).isoformat(): {k: 0 for k in STAT_KINDS} for i in range(weeks)}
+    by_wd = [0] * 7
+    with get_conn() as conn:
+        for r in conn.execute("SELECT day FROM gtd_logbook WHERE status = 'completed' AND day >= ?",
+                              (first.isoformat(),)):
+            d = date.fromisoformat(r["day"])
+            wk[_monday(d).isoformat()]["complete"] += 1
+            by_wd[d.weekday()] += 1
+        for r in conn.execute("SELECT day, action FROM gtd_action WHERE undone_at IS NULL AND day >= ? "
+                              "AND action NOT IN ('complete', 'skip')", (first.isoformat(),)):
+            d = date.fromisoformat(r["day"])
+            k = "next_action" if r["action"] == "add_next" else r["action"]
+            wk[_monday(d).isoformat()][k] += 1
+            by_wd[d.weekday()] += 1
+        snaps = [dict(r) for r in conn.execute(
+            "SELECT day, inbox, stalled, stale FROM gtd_inbox_snap WHERE day >= ? ORDER BY day",
+            (first.isoformat(),))]
+        consults = conn.execute("SELECT COUNT(DISTINCT things_id) FROM gtd_chat WHERE ts >= ?",
+                                (_monday(today).isoformat(),)).fetchone()[0]
+    series = [{"week": k, "label": f"{int(k[5:7])}/{int(k[8:10])}", **v, "total": sum(v.values())}
+              for k, v in wk.items()]
+    totals = [s["total"] for s in series]
+    return {"ok": True, "weeks": series, "weekday": by_wd, "inbox": snaps,
+            "kinds": {k: KIND_LABEL[k] for k in STAT_KINDS},
+            "this_week": totals[-1], "last_week": totals[-2] if len(totals) > 1 else 0,
+            "avg": round(sum(totals[:-1]) / max(1, len(totals) - 1), 1), "consults": consults,
+            "log_source": st.get("source"), "log_error": st.get("error")}
+
+
+HIST_KINDS = {"all": None, "complete": ("complete",), "next_action": ("next_action", "add_next"),
+              "set_when": ("set_when",), "someday": ("someday",), "move": ("move",),
+              "trash": ("trash",), "skip": ("skip",)}
+
+
+@router.get("/gtd/api/history")
+def gtd_history(q: str = "", kind: str = "all", offset: int = 0, limit: int = 60):
+    sync_logbook()
+    kinds = HIST_KINDS.get(kind, None)
+    limit = max(10, min(limit, 200))
+    offset = max(0, offset)
+    like = "%" + q.strip().replace("\\", "\\\\").replace("%", "\\%").replace("_", "\\_") + "%"
+    # 이 탭의 처리(되돌린 것 제외) + Things 에서 바로 완료한 것(Logbook). 이 탭에서 완료한 건은 한 번만 센다.
+    sql = ("SELECT 'gtd' AS src, id, ts, day, things_id, title, action, detail, summary, undone_at "
+           "FROM gtd_action WHERE undone_at IS NULL AND title LIKE ? ESCAPE '\\'")
+    args = [like]
+    if kinds:
+        sql += f" AND action IN ({','.join('?' * len(kinds))})"
+        args += list(kinds)
+    if kinds is None or "complete" in kinds:
+        sql += (" UNION ALL SELECT 'things', NULL, done_at, day, things_id, title, 'complete', "
+                "'', '', NULL FROM gtd_logbook l WHERE status = 'completed' "
+                "AND title LIKE ? ESCAPE '\\' AND NOT EXISTS (SELECT 1 FROM gtd_action a WHERE "
+                "a.things_id = l.things_id AND a.action = 'complete' AND a.undone_at IS NULL)")
+        args.append(like)
+    sql += " ORDER BY ts DESC LIMIT ? OFFSET ?"
+    args += [limit + 1, offset]
+    with get_conn() as conn:
+        rows = conn.execute(sql, args).fetchall()
+    items = [{"src": r["src"], "id": r["id"], "ts": r["ts"], "day": r["day"],
+              "things_id": r["things_id"], "title": r["title"], "action": r["action"],
+              "kind": KIND_LABEL.get(r["action"], r["action"]), "detail": r["detail"] or "",
+              "summary": r["summary"] or "",
+              "undoable": r["src"] == "gtd" and r["day"] == _today()} for r in rows[:limit]]
+    return {"ok": True, "items": items, "more": len(rows) > limit}

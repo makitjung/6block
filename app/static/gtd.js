@@ -1,0 +1,564 @@
+// GTD 검토 탭 화면: 후보 카드, 할 일별 Claude 상담과 처리 단추, 되돌리기, 주별 통계 그래프, 처리 내역
+(function () {
+    'use strict';
+    const $ = (s, el) => (el || document).querySelector(s);
+    const $$ = (s, el) => Array.from((el || document).querySelectorAll(s));
+    const esc = (s) => String(s == null ? '' : s).replace(/[&<>"']/g, (c) => (
+        { '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
+    const KINDS = ['complete', 'next_action', 'set_when', 'someday', 'move', 'trash'];
+    const KIND_LABEL = { complete: '완료', next_action: '다음 행동', add_next: '다음 행동 추가', set_when: '날짜 지정',
+        someday: 'Someday', move: '이동', trash: '삭제', skip: '넘김' };
+    const KIND_COLOR = { complete: 'var(--s1)', next_action: 'var(--s2)', add_next: 'var(--s2)', set_when: 'var(--s3)',
+        someday: 'var(--s4)', move: 'var(--s5)', trash: 'var(--s6)', skip: 'var(--border-strong)' };
+    const GROUPS = ['daily', 'inbox', 'stalled', 'stale'];
+    const S = { data: null, group: 'daily', cur: null, item: null, pa: null, busy: false,
+        hist: { q: '', kind: 'all', offset: 0 }, lastAction: null };
+
+    async function api(url, opt) {
+        let r;
+        try {
+            r = await fetch(url, Object.assign({ cache: 'no-store' }, opt || {}));
+        } catch (e) {
+            return { ok: false, error: '서버에 닿지 않습니다. 연결을 확인해 주세요.' };
+        }
+        let d = null;
+        try { d = await r.json(); } catch (e) { /* 아래에서 처리 */ }
+        if (!d) return { ok: false, error: `서버 오류(${r.status})` };
+        return d;
+    }
+    const postJSON = (url, body) => api(url, {
+        method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(body || {}) });
+
+    function toast(msg) {
+        const t = $('#toast');
+        if (!t) return;
+        t.textContent = msg;
+        t.classList.add('is-show', 'show');
+        clearTimeout(toast._t);
+        toast._t = setTimeout(() => t.classList.remove('is-show', 'show'), 2600);
+    }
+
+    // ---------------- 후보 목록 ----------------
+    async function loadCandidates(force) {
+        const box = $('#gtd-cards');
+        if (!S.data) box.innerHTML = '<p class="gtd-empty">Things 에서 후보를 읽는 중…</p>';
+        $('#gtd-reload').disabled = true;
+        const d = await api('/gtd/api/candidates' + (force ? '?force=1' : ''));
+        $('#gtd-reload').disabled = false;
+        if (!d.ok) {
+            box.innerHTML = `<p class="gtd-msg is-err">${esc(d.error)}</p>`;
+            return;
+        }
+        S.data = d;
+        const openDaily = d.daily.filter((x) => x.state === 'open').length;
+        const cnt = { daily: d.daily.length ? `${openDaily}/${d.daily.length}` : '0',
+            inbox: d.counts.inbox, stalled: d.counts.stalled, stale: d.counts.stale };
+        GROUPS.forEach((g) => { const b = $(`[data-c="${g}"]`); if (b) b.textContent = cnt[g]; });
+        $('[data-k="inbox"]', $('#gtd-tiles')).textContent = d.counts.inbox;
+        if (!d.daily.length && S.group === 'daily' && !renderCards._touched) S.group = 'inbox';
+        renderCards();
+        $('#gtd-foot').textContent = `${d.at} 기준 · 읽은 길 ${d.source === 'db' ? 'DB' : 'Things 스크립트'} · 오늘 처리 ${d.done_today}건`;
+    }
+
+    function listOf(g) {
+        if (!S.data) return [];
+        return S.data[g] || [];
+    }
+
+    function cardHTML(x) {
+        const old = x.age >= 30 ? ' is-old' : '';
+        const slot = x.slot ? `<span class="gtd-pill">${x.slot === 'am' ? '아침' : '오후'} 회차</span>` : '';
+        const done = x.state === 'done' ? `<span class="gtd-pill">${esc(x.done_label)}</span>` : '';
+        return `<button type="button" class="gtd-cardi${x.state === 'done' ? ' is-done' : ''}" data-id="${esc(x.id)}"
+            aria-current="${S.cur && S.cur.id === x.id ? 'true' : 'false'}">
+            <div class="gtd-ct">${esc(x.title)}</div>
+            <div class="gtd-cm">${slot}${done}<span>${esc(x.where)}</span><span class="gtd-pill${old}">${x.age}일째</span>${x.rule_label && S.group === 'daily' ? `<span>${esc(x.rule_label)}</span>` : ''}</div>
+            ${x.notes ? `<div class="gtd-cn">${esc(x.notes)}</div>` : ''}
+        </button>`;
+    }
+
+    function renderCards() {
+        $$('.gtd-seg [role="tab"]').forEach((b) => b.setAttribute('aria-selected', String(b.dataset.g === S.group)));
+        const items = listOf(S.group);
+        const box = $('#gtd-cards');
+        if (!items.length) {
+            const msg = { daily: '오늘 정기 회차 후보가 없습니다(매일 8:30·13:30에 3건씩 뽑습니다).',
+                inbox: 'Inbox 가 비었습니다.', stalled: '다음 행동 없는 프로젝트가 없습니다.', stale: '오래 묵은 일이 없습니다.' }[S.group];
+            box.innerHTML = `<p class="gtd-empty">${msg}</p>`;
+            return;
+        }
+        box.innerHTML = items.map(cardHTML).join('') +
+            (S.group === 'stale' && S.data.counts.stale > items.length
+                ? `<p class="gtd-empty">오래된 순 ${items.length}건만 보입니다(전체 ${S.data.counts.stale}건).</p>` : '');
+    }
+
+    function findCard(id) {
+        for (const g of GROUPS) {
+            const x = listOf(g).find((y) => y.id === id);
+            if (x) return x;
+        }
+        return null;
+    }
+
+    // ---------------- 상담 패널 ----------------
+    function showPanel(on) {
+        $('#gtd-panel').hidden = !on;
+        $('#gtd-panel-empty').hidden = on;
+        document.body.classList.toggle('gtd-sheet', on && matchMedia('(max-width: 720px)').matches);
+    }
+
+    async function openItem(card) {
+        S.cur = card;
+        S.item = null;
+        $$('.gtd-cardi').forEach((b) => b.setAttribute('aria-current', String(b.dataset.id === card.id)));
+        showPanel(true);
+        closeQ();
+        $('#gtd-ph-title').textContent = card.title;
+        $('#gtd-ph-meta').innerHTML = `<span>${esc(card.where)}</span><span class="gtd-pill">${card.age}일째</span>` +
+            (card.rule_label ? `<span>${esc(card.rule_label)}</span>` : '');
+        $('#gtd-open').href = 'things:///show?id=' + encodeURIComponent(card.id);
+        $('#gtd-notes').hidden = true;
+        $('#gtd-recs').innerHTML = '';
+        $('#gtd-thread').innerHTML = '<div class="gtd-think"><span class="gtd-dots"><i></i><i></i><i></i></span>Things 에서 읽는 중…</div>';
+        const d = await api('/gtd/api/item/' + encodeURIComponent(card.id));
+        if (S.cur !== card) return;
+        if (!d.ok) { renderThread([], d.error); return; }
+        if (!d.item) {
+            renderThread([], 'Things 에서 이 할 일을 찾지 못했습니다. 이미 처리됐을 수 있습니다. ↻ 후보로 목록을 새로 읽어 주세요.');
+            return;
+        }
+        S.item = d.item;
+        S.pa = d.places || S.pa;
+        const it = d.item;
+        $('#gtd-ph-title').textContent = it.name;
+        const meta = [];
+        meta.push(`<span>${esc(it.project ? '프로젝트: ' + it.project : (it.list || '') + (it.area ? ' · ' + it.area : ''))}</span>`);
+        if (it.kind === 'project') meta.push('<span class="gtd-pill">프로젝트</span>');
+        if (it.tags) meta.push(`<span class="gtd-pill">${esc(it.tags)}</span>`);
+        meta.push(`<span class="gtd-pill${card.age >= 30 ? ' is-old' : ''}">${card.age}일째</span>`);
+        if (it.status !== 'open') meta.push(`<span class="gtd-pill">${esc(it.status)}</span>`);
+        $('#gtd-ph-meta').innerHTML = meta.join('');
+        if (it.notes && it.notes.trim()) {
+            $('#gtd-notes').hidden = false;
+            $('#gtd-notes-body').textContent = it.notes;
+        }
+        renderThread(d.chat, null, d.actions);
+        if (!d.chat.length && it.status === 'open') send('');
+    }
+
+    function fmtTime(ts) {
+        if (!ts) return '';
+        return ts.slice(5, 10).replace('-', '/') + ' ' + ts.slice(11, 16);
+    }
+
+    function renderThread(chat, err, actions) {
+        const th = $('#gtd-thread');
+        const parts = [];
+        (chat || []).forEach((m) => {
+            parts.push(`<div class="gtd-msg ${m.role === 'user' ? 'is-u' : 'is-a'}">${esc(m.text)}<span class="gtd-msg-t">${fmtTime(m.ts)}</span></div>`);
+        });
+        (actions || []).slice().reverse().forEach((a) => {
+            parts.push(`<div class="gtd-msg is-sys">${fmtTime(a.ts)} ${esc(a.kind)} · ${esc(a.detail)}${a.undone ? ' (되돌림)' : ''}</div>`);
+        });
+        if (err) parts.push(`<div class="gtd-msg is-err">${esc(err)}</div>`);
+        th.innerHTML = parts.join('') || '<div class="gtd-msg is-sys">아직 상담이 없습니다.</div>';
+        th.scrollTop = th.scrollHeight;
+        const last = (chat || []).filter((m) => m.role === 'assistant').pop();
+        const rr = last && last.recs ? last.recs : null;
+        renderRecs(rr ? (rr.recs || rr) : [], rr && rr.summary);
+    }
+
+    function recDesc(r) {
+        switch (r.action) {
+        case 'complete': return '완료 처리';
+        case 'next_action': return `제목을 '${r.title}' 로 · ${placeLabel(r.to)}`;
+        case 'add_next': return `프로젝트에 '${r.title}' 추가`;
+        case 'set_when': return `${r.date} 에 할 일로`;
+        case 'someday': return 'Someday 로 옮김';
+        case 'move': return placeLabel(r.to) + ' 로 옮김';
+        case 'trash': return 'Things 휴지통으로(되살릴 수 있음)';
+        case 'skip': return '이번엔 넘어감';
+        default: return '';
+        }
+    }
+    function placeLabel(to) {
+        if (!to) return '';
+        const [k, ...rest] = to.split(':');
+        const v = rest.join(':');
+        return ({ project: '프로젝트 ', area: '영역 ', list: '' }[k] || '') + v;
+    }
+
+    function renderRecs(recs, summary) {
+        S.summary = summary || '';
+        $('#gtd-recs').innerHTML = (recs || []).map((r, i) => `<button type="button" class="gtd-rec" data-i="${i}">
+            <span class="gtd-rec-l">${i === 0 ? '추천 · ' : ''}${esc(r.label || KIND_LABEL[r.action])}</span>
+            <span class="gtd-rec-d">${esc(recDesc(r))}</span></button>`).join('');
+        S.recs = recs || [];
+    }
+
+    function setBusy(on, msg) {
+        S.busy = on;
+        $('#gtd-panel').classList.toggle('is-busy', on);
+        $('.gtd-think', $('#gtd-thread')) && $('.gtd-think', $('#gtd-thread')).remove();
+        if (on) {
+            $('#gtd-thread').insertAdjacentHTML('beforeend',
+                `<div class="gtd-think"><span class="gtd-dots"><i></i><i></i><i></i></span>${esc(msg)}</div>`);
+            $('#gtd-thread').scrollTop = $('#gtd-thread').scrollHeight;
+        }
+    }
+
+    async function send(text) {
+        if (!S.cur || S.busy) return;
+        const card = S.cur;
+        if (text) {
+            $('#gtd-thread').insertAdjacentHTML('beforeend', `<div class="gtd-msg is-u">${esc(text)}</div>`);
+        }
+        setBusy(true, `Claude(${$('#gtd-model').value})가 생각하는 중… 보통 10~40초`);
+        const d = await postJSON('/gtd/api/chat', { id: card.id, text, rule: card.rule, age: card.age });
+        if (S.cur !== card) { S.busy = false; return; }
+        setBusy(false);
+        if (!d.ok) {
+            const again = await api('/gtd/api/item/' + encodeURIComponent(card.id));
+            renderThread(again.ok ? again.chat : [], d.error + (text ? ' 보낸 글은 남아 있으니 빈칸으로 보내기를 누르면 다시 묻습니다.' : ''),
+                again.ok ? again.actions : []);
+            return;
+        }
+        const again = await api('/gtd/api/item/' + encodeURIComponent(card.id));
+        renderThread(d.chat, null, again.ok ? again.actions : []);
+    }
+
+    async function act(rec) {
+        if (!S.cur || S.busy) return;
+        const card = S.cur;
+        setBusy(true, 'Things 에 반영하는 중…');
+        const d = await postJSON('/gtd/api/act', Object.assign({ id: card.id, rule: card.rule, summary: S.summary || '' }, rec));
+        setBusy(false);
+        if (!d.ok) {
+            $('#gtd-thread').insertAdjacentHTML('beforeend', `<div class="gtd-msg is-err">${esc(d.error)}</div>`);
+            $('#gtd-thread').scrollTop = $('#gtd-thread').scrollHeight;
+            return;
+        }
+        showUndo(d.action);
+        closeQ();
+        // 처리한 카드는 목록에서 흐리게 두고, 같은 묶음의 다음 열린 카드로 넘어간다
+        markDone(card.id, d.action.kind);
+        const next = listOf(S.group).find((x) => x.state !== 'done' && x.id !== card.id);
+        if (next) openItem(next); else { S.cur = null; showPanel(false); }
+        renderCards();
+        refreshSide();
+    }
+
+    function markDone(id, label) {
+        GROUPS.forEach((g) => listOf(g).forEach((x) => { if (x.id === id) { x.state = 'done'; x.done_label = label; } }));
+    }
+
+    // ---------------- 직접 처리(빠른 단추) ----------------
+    function places() {
+        const pa = S.pa || { projects: [], areas: [] };
+        const out = [['area:🔝다음행동', '🔝다음행동(영역)'], ['project:U10', 'U10 (10분 일)'], ['project:U30', 'U30 (30분 일)']];
+        pa.projects.forEach((p) => { if (p !== 'U10' && p !== 'U30') out.push(['project:' + p, '프로젝트 · ' + p]); });
+        pa.areas.forEach((a) => { if (a !== '🔝다음행동') out.push(['area:' + a, '영역 · ' + a]); });
+        out.push(['list:Anytime', 'Anytime'], ['list:Inbox', 'Inbox']);
+        return out;
+    }
+
+    function openQ(q) {
+        const f = $('#gtd-qform'), inp = $('#gtd-qinput'), sel = $('#gtd-qto');
+        f.hidden = false;
+        f.dataset.q = q;
+        inp.hidden = false; sel.hidden = true;
+        if (q === 'next_action') {
+            $('#gtd-qlabel').textContent = S.item && S.item.kind === 'project'
+                ? '이 프로젝트의 다음 행동(동사로 시작하는 몸 동작)' : '다음 행동으로 바꿀 제목과 둘 곳';
+            inp.type = 'text'; inp.value = S.item && S.item.kind === 'project' ? '' : (S.cur ? S.cur.title : '');
+            if (!(S.item && S.item.kind === 'project')) {
+                sel.hidden = false;
+                sel.innerHTML = places().map(([v, l]) => `<option value="${esc(v)}">${esc(l)}</option>`).join('');
+            }
+        } else if (q === 'set_when') {
+            $('#gtd-qlabel').textContent = '할 날짜 · 그날 Things 오늘 목록에 뜹니다. 6블록 칸과 이어진 할 일이면 연동이 그 칸도 새 날짜로 옮길 수 있습니다.';
+            inp.type = 'date';
+            const t = new Date(Date.now() + 864e5 + 9 * 36e5);
+            inp.value = t.toISOString().slice(0, 10);
+        } else if (q === 'move') {
+            $('#gtd-qlabel').textContent = '옮길 곳(위임은 대기중, 참고자료는 3. Resource)';
+            inp.hidden = true; sel.hidden = false;
+            sel.innerHTML = places().map(([v, l]) => `<option value="${esc(v)}">${esc(l)}</option>`).join('');
+        }
+        (inp.hidden ? sel : inp).focus();
+    }
+    function closeQ() { $('#gtd-qform').hidden = true; }
+
+    function quick(q) {
+        if (['complete', 'someday', 'trash', 'skip'].includes(q)) {
+            act({ action: q, label: KIND_LABEL[q] });
+            return;
+        }
+        openQ(q);
+    }
+
+    // ---------------- 되돌리기 ----------------
+    function showUndo(a) {
+        S.lastAction = a;
+        $('#gtd-undo-t').textContent = `${a.kind} · ${a.title}`;
+        $('#gtd-undo').hidden = false;
+        clearTimeout(showUndo._t);
+        showUndo._t = setTimeout(() => { $('#gtd-undo').hidden = true; }, 12000);
+    }
+    async function undo(aid) {
+        const d = await postJSON('/gtd/api/undo/' + aid, {});
+        $('#gtd-undo').hidden = true;
+        if (!d.ok) { toast(d.error); return; }
+        toast('되돌렸습니다: ' + d.action.title);
+        await loadCandidates(true);
+        refreshSide();
+    }
+
+    // ---------------- 통계 ----------------
+    function svgEl(tag, attrs, text) {
+        const a = Object.entries(attrs).map(([k, v]) => `${k}="${esc(v)}"`).join(' ');
+        return `<${tag} ${a}>${text != null ? esc(text) : ''}</${tag}>`;
+    }
+
+    // 눈금 4칸이 정수로 떨어지는 최댓값(간격을 1·2·5 단위로 고른다)
+    function niceMax(v) {
+        const raw = Math.max(1, v) / 4;
+        const p = Math.pow(10, Math.floor(Math.log10(raw)));
+        for (const m of [1, 2, 5, 10]) if (m * p >= raw) return Math.max(4, m * p * 4);
+        return 40 * p;
+    }
+
+    function drawWeeks(d) {
+        const box = $('#gtd-chart');
+        const W = Math.max(280, box.clientWidth || 600), H = 220, L = 30, R = 6, T = 18, B = 24;
+        const n = d.weeks.length, max = niceMax(Math.max(1, ...d.weeks.map((w) => w.total)));
+        const cw = (W - L - R) / n, bw = Math.min(40, cw * 0.62);
+        const y = (v) => T + (H - T - B) * (1 - v / max);
+        let s = '';
+        for (let i = 0; i <= 4; i++) {
+            const v = max * i / 4, yy = y(v);
+            s += svgEl('line', { class: 'gl', x1: L, x2: W - R, y1: yy, y2: yy });
+            s += svgEl('text', { x: L - 6, y: yy + 4, 'text-anchor': 'end' }, String(Math.round(v)));
+        }
+        d.weeks.forEach((w, i) => {
+            const x = L + cw * i + (cw - bw) / 2;
+            let acc = 0, segs = '';
+            const parts = KINDS.filter((k) => w[k] > 0);
+            parts.forEach((k, j) => {
+                const y1 = y(acc + w[k]), y0 = y(acc);
+                const top = j === parts.length - 1;
+                // 조각 사이 2px 간격(바탕색), 맨 위 조각만 위쪽 모서리를 둥글게
+                const h = Math.max(1, y0 - y1 - (j > 0 ? 2 : 0));
+                const yy = y1;
+                if (top) {
+                    const r = Math.min(4, h, bw / 2);
+                    segs += `<path class="seg" fill="${KIND_COLOR[k]}" d="M${x},${yy + h} V${yy + r} Q${x},${yy} ${x + r},${yy} H${x + bw - r} Q${x + bw},${yy} ${x + bw},${yy + r} V${yy + h} Z"></path>`;
+                } else {
+                    segs += svgEl('rect', { class: 'seg', x, y: yy, width: bw, height: h, fill: KIND_COLOR[k] });
+                }
+                acc += w[k];
+            });
+            const every = Math.ceil(40 / cw);   // 좁은 폭에서는 몇 주 걸러 날짜를 쓴다(이번 주는 늘 쓴다)
+            const showLbl = (n - 1 - i) % every === 0;
+            s += `<g class="col" data-i="${i}">${svgEl('rect', { class: 'hit', x: L + cw * i, y: T - 14, width: cw, height: H - T - B + 14 })}${segs}` +
+                (w.total ? svgEl('text', { class: 'tot', x: x + bw / 2, y: y(w.total) - 4, 'text-anchor': 'middle' }, String(w.total)) : '') +
+                (showLbl ? svgEl('text', { x: x + bw / 2, y: H - 6, 'text-anchor': 'middle' }, (i === n - 1 ? '이번 주' : w.label)) : '') + '</g>';
+        });
+        box.innerHTML = `<svg viewBox="0 0 ${W} ${H}" preserveAspectRatio="none">${s}</svg>`;
+        box.setAttribute('aria-label', '주별 처리 건수: ' + d.weeks.map((w) => `${w.label} ${w.total}건`).join(', '));
+        $$('.col', box).forEach((g) => {
+            const show = (ev) => {
+                $$('.col', box).forEach((c) => c.classList.toggle('is-h', c === g));
+                const w = d.weeks[+g.dataset.i];
+                const tip = $('#gtd-tip');
+                tip.innerHTML = `<b>${w.week} 주 · ${w.total}건</b>` + KINDS.map((k) =>
+                    `<div><span><i style="background:${KIND_COLOR[k]}"></i>${KIND_LABEL[k]}</span><span>${w[k]}</span></div>`).join('');
+                tip.hidden = false;
+                const host = $('.gtd-stats').getBoundingClientRect();
+                const pt = ev.touches ? ev.touches[0] : ev;
+                let left = pt.clientX - host.left + 12;
+                if (left + 170 > host.width) left = pt.clientX - host.left - 170;
+                tip.style.left = Math.max(4, left) + 'px';
+                tip.style.top = (pt.clientY - host.top - 20) + 'px';
+            };
+            g.addEventListener('mousemove', show);
+            g.addEventListener('touchstart', show, { passive: true });
+        });
+        box.onmouseleave = () => { $('#gtd-tip').hidden = true; $$('.col', box).forEach((c) => c.classList.remove('is-h')); };
+    }
+
+    function drawWeekday(d) {
+        const max = Math.max(1, ...d.weekday);
+        $('#gtd-wd').innerHTML = '월화수목금토일'.split('').map((k, i) =>
+            `<div class="gtd-wd-c" title="${k}요일 ${d.weekday[i]}건"><span class="gtd-wd-n">${d.weekday[i]}</span>` +
+            `<div class="gtd-wd-b" style="height:${Math.round(70 * d.weekday[i] / max)}%"></div><span>${k}</span></div>`).join('');
+    }
+
+    function drawInbox(d) {
+        const box = $('#gtd-inbox');
+        const pts = d.inbox;
+        if (pts.length < 2) {
+            box.innerHTML = `<p class="gtd-nodata">${pts.length ? `오늘 Inbox ${pts[0].inbox}건. ` : ''}이 탭을 여는 날마다 하나씩 쌓여 추이가 그려집니다.</p>`;
+            return;
+        }
+        const W = Math.max(240, box.clientWidth || 400), H = 110, L = 28, R = 8, T = 10, B = 20;
+        const vals = pts.map((p) => p.inbox), max = niceMax(Math.max(...vals)), min = 0;
+        const x = (i) => L + (W - L - R) * i / (pts.length - 1);
+        const y = (v) => T + (H - T - B) * (1 - (v - min) / (max - min || 1));
+        let s = '';
+        [0, max / 2, max].forEach((v) => {
+            s += svgEl('line', { class: 'gl', x1: L, x2: W - R, y1: y(v), y2: y(v) });
+            s += svgEl('text', { x: L - 5, y: y(v) + 4, 'text-anchor': 'end' }, String(Math.round(v)));
+        });
+        s += `<polyline class="ln" points="${pts.map((p, i) => `${x(i)},${y(p.inbox)}`).join(' ')}"></polyline>`;
+        const lastI = pts.length - 1;
+        s += svgEl('circle', { class: 'dt', cx: x(lastI), cy: y(pts[lastI].inbox), r: 4 });
+        s += svgEl('text', { x: L, y: H - 4 }, pts[0].day.slice(5).replace('-', '/'));
+        s += svgEl('text', { x: W - R, y: H - 4, 'text-anchor': 'end' }, pts[lastI].day.slice(5).replace('-', '/') + ` · ${pts[lastI].inbox}건`);
+        pts.forEach((p, i) => { s += `<circle cx="${x(i)}" cy="${y(p.inbox)}" r="9" fill="transparent"><title>${esc(p.day)} Inbox ${p.inbox}건</title></circle>`; });
+        box.innerHTML = `<svg viewBox="0 0 ${W} ${H}" preserveAspectRatio="none" role="img" aria-label="Inbox 개수 추이">${s}</svg>`;
+    }
+
+    function drawTable(d) {
+        const head = '<tr><th>주(월요일)</th>' + KINDS.map((k) => `<th>${KIND_LABEL[k]}</th>`).join('') + '<th>합계</th></tr>';
+        const rows = d.weeks.map((w) => `<tr><td>${w.week}</td>${KINDS.map((k) => `<td>${w[k]}</td>`).join('')}<td><b>${w.total}</b></td></tr>`).join('');
+        $('#gtd-table').innerHTML = `<div class="tw"><table>${head}${rows}</table></div>`;
+    }
+
+    let lastStats = null;
+    async function loadStats() {
+        const d = await api('/gtd/api/stats');
+        if (!d.ok) { $('#gtd-chart').innerHTML = `<p class="gtd-nodata">${esc(d.error || '통계를 읽지 못했습니다')}</p>`; return; }
+        lastStats = d;
+        const tiles = $('#gtd-tiles');
+        $('[data-k="this_week"]', tiles).textContent = d.this_week;
+        $('[data-k="last_week"]', tiles).textContent = d.last_week;
+        $('[data-k="avg"]', tiles).textContent = d.avg;
+        $('#gtd-legend').innerHTML = KINDS.map((k) => `<span><i style="background:${KIND_COLOR[k]}"></i>${KIND_LABEL[k]}</span>`).join('');
+        $('#gtd-stat-sub').textContent = `최근 12주 · Things 완료 + 이 탭에서 처리한 것 · 이번 주 상담 ${d.consults}건` +
+            (d.log_error ? ` · ${d.log_error}` : '');
+        drawWeeks(d); drawWeekday(d); drawInbox(d); drawTable(d);
+    }
+
+    // ---------------- 처리 내역 ----------------
+    async function loadHist(append) {
+        const h = S.hist;
+        if (!append) h.offset = 0;
+        const qs = new URLSearchParams({ q: h.q, kind: h.kind, offset: h.offset, limit: 30 });
+        const d = await api('/gtd/api/history?' + qs);
+        const box = $('#gtd-hist-list');
+        if (!d.ok) { box.innerHTML = `<p class="gtd-nodata">${esc(d.error)}</p>`; return; }
+        h.items = append ? (h.items || []).concat(d.items) : d.items;
+        h.offset += d.items.length;
+        $('#gtd-more').hidden = !d.more;
+        if (!h.items.length) { box.innerHTML = '<p class="gtd-nodata">해당하는 내역이 없습니다.</p>'; return; }
+        let day = '', html = '';
+        const wk = '일월화수목금토';
+        h.items.forEach((x) => {
+            if (x.day !== day) {
+                day = x.day;
+                html += `<div class="gtd-day">${+day.slice(5, 7)}월 ${+day.slice(8, 10)}일 (${wk[new Date(day + 'T12:00:00Z').getUTCDay()]})</div>`;
+            }
+            html += `<div class="gtd-hrow"><span class="gtd-k"><i style="background:${KIND_COLOR[x.action] || 'var(--border-strong)'}"></i>${esc(x.kind)}</span>
+                <div class="gtd-ht">${esc(x.title)}${x.detail || x.summary ? `<div class="gtd-hd">${esc(x.detail)}${x.summary ? ' · ' + esc(x.summary) : ''}</div>` : ''}</div>
+                <div class="gtd-hr">${x.src === 'things' ? 'Things' : 'GTD 탭'} ${esc((x.ts || '').slice(11, 16))}${x.undoable ? ` <button type="button" data-undo="${x.id}">되돌리기</button>` : ''}</div></div>`;
+        });
+        box.innerHTML = html;
+    }
+
+    function refreshSide() {
+        loadStats();
+        loadHist(false);
+    }
+
+    // ---------------- 이벤트 ----------------
+    function bind() {
+        $('.gtd-seg').addEventListener('click', (e) => {
+            const b = e.target.closest('[data-g]');
+            if (!b) return;
+            S.group = b.dataset.g;
+            renderCards._touched = true;
+            renderCards();
+        });
+        $('#gtd-cards').addEventListener('click', (e) => {
+            const b = e.target.closest('.gtd-cardi');
+            if (!b) return;
+            const c = findCard(b.dataset.id);
+            if (c) openItem(c);
+        });
+        $('#gtd-reload').addEventListener('click', () => loadCandidates(true));
+        $('#gtd-back').addEventListener('click', () => { S.cur = null; showPanel(false); renderCards(); });
+        $('#gtd-recs').addEventListener('click', (e) => {
+            const b = e.target.closest('.gtd-rec');
+            if (b) act(S.recs[+b.dataset.i]);
+        });
+        $('#gtd-quick').addEventListener('click', (e) => {
+            const b = e.target.closest('[data-q]');
+            if (b) quick(b.dataset.q);
+        });
+        $('#gtd-qcancel').addEventListener('click', closeQ);
+        $('#gtd-qform').addEventListener('submit', (e) => {
+            e.preventDefault();
+            const q = e.currentTarget.dataset.q, v = $('#gtd-qinput').value.trim(), to = $('#gtd-qto').value;
+            if (q === 'next_action') {
+                if (!v) { $('#gtd-qinput').focus(); return; }
+                act(S.item && S.item.kind === 'project' ? { action: 'add_next', title: v } : { action: 'next_action', title: v, to });
+            } else if (q === 'set_when') {
+                if (!/^\d{4}-\d{2}-\d{2}$/.test(v)) { $('#gtd-qinput').focus(); return; }
+                act({ action: 'set_when', date: v });
+            } else if (q === 'move') {
+                act({ action: 'move', to });
+            }
+        });
+        const ta = $('#gtd-text');
+        $('#gtd-ask').addEventListener('submit', (e) => {
+            e.preventDefault();
+            const t = ta.value.trim();
+            ta.value = '';
+            send(t);
+        });
+        ta.addEventListener('keydown', (e) => {
+            if (e.key === 'Enter' && !e.shiftKey && !e.isComposing && e.keyCode !== 229) {
+                e.preventDefault();
+                $('#gtd-ask').requestSubmit();
+            }
+        });
+        $('#gtd-undo-b').addEventListener('click', () => S.lastAction && undo(S.lastAction.id));
+        $('#gtd-undo-x').addEventListener('click', () => { $('#gtd-undo').hidden = true; });
+        $('#gtd-hist-list').addEventListener('click', (e) => {
+            const b = e.target.closest('[data-undo]');
+            if (b) { b.disabled = true; undo(+b.dataset.undo); }
+        });
+        $('#gtd-more').addEventListener('click', () => loadHist(true));
+        let qt;
+        $('#gtd-q').addEventListener('input', (e) => {
+            clearTimeout(qt);
+            qt = setTimeout(() => { S.hist.q = e.target.value.trim(); loadHist(false); }, 250);
+        });
+        $('#gtd-kinds').addEventListener('click', (e) => {
+            const b = e.target.closest('[data-k]');
+            if (!b) return;
+            S.hist.kind = b.dataset.k;
+            $$('#gtd-kinds [data-k]').forEach((x) => x.setAttribute('aria-pressed', String(x === b)));
+            loadHist(false);
+        });
+        $('#gtd-model').addEventListener('change', async (e) => {
+            const body = new URLSearchParams({ gtd_model: e.target.value });
+            const d = await api('/settings/save', { method: 'POST', body });
+            toast(d.ok ? `상담 모델을 ${e.target.value} 로 바꿨습니다` : '모델 저장 실패');
+        });
+        let rt;
+        window.addEventListener('resize', () => {
+            clearTimeout(rt);
+            rt = setTimeout(() => { if (lastStats) { drawWeeks(lastStats); drawInbox(lastStats); } }, 150);
+            document.body.classList.toggle('gtd-sheet', !$('#gtd-panel').hidden && matchMedia('(max-width: 720px)').matches);
+        });
+    }
+
+    // 되돌리기 알림은 body 바로 아래로 옮긴다. main 안에 두면 조상의 transform 때문에 position: fixed 가
+    // 화면이 아니라 main 기준이 되어 화면 밖(페이지 맨 아래)에 뜬다.
+    document.body.appendChild($('#gtd-undo'));
+    bind();
+    loadCandidates(false);
+    refreshSide();
+})();

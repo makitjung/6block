@@ -2,6 +2,8 @@
 # 운영 DB(~/6block-data)와 8000 포트는 절대 건드리지 않는다.
 # 실행 · .venv/bin/python tests/serve_isolated.py   (포트는 SIXBLOCK_TEST_PORT, 기본 8024)
 # --fake-things 를 붙이면 메모리 안의 가짜 Things3 를 켠다(할 일 꽂기·완료 맞추기를 눈으로 볼 때).
+# --real-gtd 를 붙이면 GTD 탭만 진짜 Things·claude 를 쓴다(읽기는 바로, Things 쓰기는 단추를 누를 때만).
+# 붙이지 않으면 GTD 탭은 Things·Claude 를 부르지 않는다.
 import os
 import pathlib
 import sys
@@ -37,6 +39,7 @@ db.DB_PATH = cfg.DB_PATH
 
 import app.integrations.ai as ai  # noqa: E402
 import app.integrations.gcal_write as gcal_write  # noqa: E402
+import app.integrations.gtd as gtd  # noqa: E402
 import app.integrations.things as things  # noqa: E402
 import app.routes.settings as settings_routes  # noqa: E402
 from app.main import app  # noqa: E402
@@ -53,6 +56,20 @@ things.enabled = lambda: False
 things.today_tasks = lambda *a, **k: []
 things.statuses = lambda ids: None
 things.set_completed = lambda *a, **k: None
+
+if "--real-gtd" not in sys.argv:
+    def _gtd_off(*a, **k):
+        raise gtd.GtdError("격리 서버에서는 Things·Claude 를 부르지 않습니다(--real-gtd 로 켭니다)")
+
+    gtd.candidates = lambda force=False: {"groups": {"inbox": [], "stalled": [], "stale": []},
+                                           "source": "test", "at": "00:00"}
+    gtd.daily_items = lambda day: []
+    gtd.snapshot = lambda tid: None
+    gtd.things_cmd = _gtd_off
+    gtd.reopen = _gtd_off
+    gtd.logbook = lambda: ([], "test")
+    gtd.projects_and_areas = lambda: {"projects": [], "areas": []}
+    gtd.claude = _gtd_off
 
 if "--fake-things" in sys.argv:
     # 진짜 Things3 대신 쓰는 가짜. 할 일 세 개와 그 상태를 메모리에만 둔다.

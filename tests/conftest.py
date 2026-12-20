@@ -64,6 +64,7 @@ db.DB_PATH = TEST_DB
 import app.integrations.ai as ai  # noqa: E402
 import app.integrations.gcal as gcal  # noqa: E402
 import app.integrations.gcal_write as gcal_write  # noqa: E402
+import app.integrations.gtd as gtd  # noqa: E402
 import app.integrations.things as things  # noqa: E402
 import app.routes.settings as settings_routes  # noqa: E402
 from app.main import app as fastapi_app  # noqa: E402
@@ -93,6 +94,14 @@ REAL = {
     "gcal_write.write_enabled": gcal_write.write_enabled,
     "gcal_write.service_account_email": gcal_write.service_account_email,
     "settings._env_file_path": _REAL_ENV_FILE_PATH,
+    "gtd.candidates": gtd.candidates,
+    "gtd.daily_items": gtd.daily_items,
+    "gtd.snapshot": gtd.snapshot,
+    "gtd.things_cmd": gtd.things_cmd,
+    "gtd.reopen": gtd.reopen,
+    "gtd.logbook": gtd.logbook,
+    "gtd.projects_and_areas": gtd.projects_and_areas,
+    "gtd.claude": gtd.claude,
 }
 
 # 외부 연동은 전부 끈다(구글 호출·AppleScript 권한창·AI 과금이 일어나지 않게).
@@ -106,6 +115,22 @@ gcal_write.service_account_email = lambda: ""
 gcal.events_for_date = lambda *a, **k: []
 ai.enabled = lambda: False
 ai.complete = lambda *a, **k: None
+
+
+# GTD 검토 탭도 진짜 Things·claude 를 부르지 않게 한다(할 일 이동·구독 한도 사용이 일어나지 않게).
+def _gtd_off(*a, **k):
+    raise gtd.GtdError("테스트에서는 Things·Claude 를 부르지 않습니다")
+
+
+gtd.candidates = lambda force=False: {"groups": {"inbox": [], "stalled": [], "stale": []},
+                                       "source": "test", "at": "00:00"}
+gtd.daily_items = lambda day: []
+gtd.snapshot = lambda tid: None
+gtd.things_cmd = _gtd_off
+gtd.reopen = _gtd_off
+gtd.logbook = lambda: ([], "test")
+gtd.projects_and_areas = lambda: {"projects": [], "areas": []}
+gtd.claude = _gtd_off
 
 
 def pytest_sessionfinish(session, exitstatus):

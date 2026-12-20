@@ -165,6 +165,7 @@ DEFAULT_SETTINGS = {
     "hide_task_titles": "체크/잡일(2분)",
     "ai_base_url": "",          # AI 연결 base URL(설정 탭에서 입력, .env AI_BASE_URL 대체 가능)
     "ai_model": "",             # AI 모델 이름(설정 탭에서 입력, .env AI_MODEL 대체 가능)
+    "gtd_model": "sonnet",      # GTD 검토 상담에 쓰는 Claude 모델(구독 한도, claude -p): sonnet | opus | haiku
 }
 
 

@@ -363,3 +363,54 @@ CREATE TABLE IF NOT EXISTS pomo_log (
 );
 
 CREATE INDEX IF NOT EXISTS idx_pomo_log_date ON pomo_log(date);
+
+-- GTD 검토 탭(2026-12-20). Things 할 일을 상담하고 처리한 기록. 쓰기는 단추를 누를 때만 한다.
+-- action: complete · next_action · add_next · set_when · someday · move · trash · skip
+-- undo_json 은 되돌릴 때 쓸 처리 전 상태(제목·위치·새로 만든 할 일 id). 되돌리면 undone_at 이 찬다.
+CREATE TABLE IF NOT EXISTS gtd_action (
+    id INTEGER PRIMARY KEY,
+    ts TEXT NOT NULL,                    -- 처리 시각(KST, 초까지)
+    day TEXT NOT NULL,                   -- 처리한 날(KST)
+    things_id TEXT NOT NULL,
+    title TEXT NOT NULL,                 -- 처리할 때의 제목
+    action TEXT NOT NULL,
+    detail TEXT,                         -- 사람이 읽는 처리 내용(새 제목·날짜·옮긴 곳)
+    summary TEXT,                        -- 상담 요지 한 줄(있으면)
+    rule TEXT,                           -- 후보 규칙 inbox · stalled · stale · today
+    undo_json TEXT,
+    undone_at TEXT
+);
+
+CREATE INDEX IF NOT EXISTS idx_gtd_action_day ON gtd_action(day);
+CREATE INDEX IF NOT EXISTS idx_gtd_action_tid ON gtd_action(things_id);
+
+-- 할 일마다 이어지는 상담 대화. role 은 user · assistant. recs 는 그 답의 추천 처리(JSON 배열).
+CREATE TABLE IF NOT EXISTS gtd_chat (
+    id INTEGER PRIMARY KEY,
+    things_id TEXT NOT NULL,
+    ts TEXT NOT NULL,
+    role TEXT NOT NULL,
+    text TEXT NOT NULL,
+    recs TEXT
+);
+
+CREATE INDEX IF NOT EXISTS idx_gtd_chat_tid ON gtd_chat(things_id, id);
+
+-- Things Logbook 사본(완료·취소일). 주별 처리 그래프와 과거 내역에 쓴다. 처음 한 번 전부 불러오고 그 뒤로는 덧붙인다.
+CREATE TABLE IF NOT EXISTS gtd_logbook (
+    things_id TEXT PRIMARY KEY,
+    title TEXT NOT NULL,
+    status TEXT NOT NULL,                -- completed · canceled
+    done_at TEXT NOT NULL,               -- 완료 시각(KST)
+    day TEXT NOT NULL
+);
+
+CREATE INDEX IF NOT EXISTS idx_gtd_logbook_day ON gtd_logbook(day);
+
+-- 날마다 Inbox·후보 개수(후보를 읽을 때 그날 값을 덮어쓴다). Inbox 추이 그래프용.
+CREATE TABLE IF NOT EXISTS gtd_inbox_snap (
+    day TEXT PRIMARY KEY,
+    inbox INTEGER NOT NULL,
+    stalled INTEGER NOT NULL,
+    stale INTEGER NOT NULL
+);

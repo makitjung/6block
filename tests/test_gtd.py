@@ -1,0 +1,221 @@
+# GTD 검토 탭 시험: 메모리 안의 가짜 Things·가짜 Claude 로 후보·상담·처리·되돌리기·통계·내역을 밟는다
+import json
+import time
+from datetime import timedelta
+
+import pytest
+
+import app.integrations.gtd as gtd
+from app.routes import gtd as gtd_routes
+
+TID = "AbCdEf1234567890"
+PID = "PrOj1234567890ab"
+
+
+@pytest.fixture
+def fake(monkeypatch, client):
+    """할 일 하나(Inbox)와 프로젝트 하나를 가진 가짜 Things. things.py 호출을 기록한다."""
+    now = time.time()
+    st = {
+        TID: {"ok": True, "id": TID, "kind": "todo", "name": "치과 예약", "notes": "", "status": "open",
+              "tags": "", "project": None, "area": None, "list": "Inbox"},
+        PID: {"ok": True, "id": PID, "kind": "project", "name": "이사 준비", "notes": "", "status": "open",
+              "tags": "", "project": None, "area": "📆 Project", "list": None},
+    }
+    calls = []
+
+    def cmd(*args):
+        calls.append(args)
+        op = args[0]
+        if op == "move" and args[2] == "project:없는곳":
+            raise gtd.GtdError("Things 쓰기 실패: 없는 프로젝트")
+        if op == "add":
+            return {"ok": True, "id": "NewTodo123456"}
+        it = st.get(args[1])
+        if op == "complete":
+            it["status"] = "completed"
+        elif op == "rename":
+            it["name"] = args[2]
+        elif op == "move":
+            k, _, v = args[2].partition(":")
+            it.update(list=v if k == "list" else None, project=v if k == "project" else None,
+                      area=v if k == "area" else None)
+        return {"ok": True}
+
+    def reopen(tid):
+        calls.append(("reopen", tid))
+        st[tid]["status"] = "open"
+
+    groups = {"inbox": [{"rule": "inbox", "id": TID, "title": "치과 예약", "where": "Inbox",
+                         "notes": "", "cts": now - 5 * 86400, "mts": now}],
+              "stalled": [{"rule": "stalled", "id": PID, "title": "이사 준비", "where": "영역:📆 Project",
+                           "notes": "", "cts": now, "mts": now - 40 * 86400}],
+              "stale": []}
+    monkeypatch.setattr(gtd, "candidates", lambda force=False: {"groups": groups, "source": "db", "at": "09:00"})
+    monkeypatch.setattr(gtd, "snapshot", lambda tid: dict(st[tid]) if tid in st else None)
+    monkeypatch.setattr(gtd, "things_cmd", cmd)
+    monkeypatch.setattr(gtd, "reopen", reopen)
+    monkeypatch.setattr(gtd, "daily_items", lambda day: [dict(groups["inbox"][0], slot="am")])
+    reply = ('치과는 전화 한 통이면 됩니다. 다음 행동으로 바꾸길 권합니다.\n```json\n'
+             '{"recs": [{"action": "next_action", "label": "전화하기", "title": "치과에 전화해 예약하기", '
+             '"to": "project:U10"}, {"action": "nope"}, {"action": "set_when", "date": "2026-13"}], '
+             '"summary": "전화 한 통짜리"}\n```')
+    prompts = []
+    monkeypatch.setattr(gtd, "claude", lambda p, m: prompts.append((p, m)) or reply)
+    return {"st": st, "calls": calls, "prompts": prompts, "client": client, "groups": groups}
+
+
+def test_후보는_묶음별로_나오고_오늘_처리한_것은_빠진다(fake):
+    c = fake["client"]
+    d = c.get("/gtd/api/candidates").json()
+    assert [x["id"] for x in d["inbox"]] == [TID]
+    assert d["inbox"][0]["age"] == 5 and d["stalled"][0]["age"] == 40
+    assert d["daily"][0]["state"] == "open"
+    assert c.post("/gtd/api/act", json={"id": TID, "action": "complete"}).json()["ok"]
+    d = c.get("/gtd/api/candidates").json()
+    assert d["inbox"] == [] and d["done_today"] == 1
+    assert d["daily"][0]["state"] == "done" and d["daily"][0]["done_label"] == "완료"
+
+
+def test_상담은_추천을_검사해_저장하고_다시_열면_이어진다(fake):
+    c = fake["client"]
+    r = c.post("/gtd/api/chat", json={"id": TID, "text": "", "rule": "inbox", "age": 5}).json()
+    assert r["ok"]
+    last = r["chat"][-1]
+    assert last["role"] == "assistant" and "```" not in last["text"]
+    # 모르는 action·틀린 날짜는 버리고 쓸 수 있는 것만 남는다
+    assert last["recs"]["recs"] == [{"action": "next_action", "label": "전화하기",
+                                      "title": "치과에 전화해 예약하기", "to": "project:U10"}]
+    assert last["recs"]["summary"] == "전화 한 통짜리"
+    c.post("/gtd/api/chat", json={"id": TID, "text": "이번 주 안에 할래요"})
+    p, model = fake["prompts"][-1]
+    assert model == "sonnet" and "이번 주 안에 할래요" in p and "치과에 전화" not in p.split("지금까지 대화")[0]
+    item = c.get(f"/gtd/api/item/{TID}").json()
+    assert [m["role"] for m in item["chat"]] == ["assistant", "user", "assistant"]
+
+
+def test_모델_설정은_허용값만_쓴다(fake):
+    c = fake["client"]
+    c.post("/settings/save", data={"gtd_model": "opus"})
+    c.post("/gtd/api/chat", json={"id": TID})
+    assert fake["prompts"][-1][1] == "opus"
+    c.post("/settings/save", data={"gtd_model": "gpt-9"})
+    c.post("/gtd/api/chat", json={"id": TID})
+    assert fake["prompts"][-1][1] == "sonnet"
+
+
+def test_다음_행동은_제목을_바꾸고_옮기며_되돌리면_원래대로(fake):
+    c = fake["client"]
+    r = c.post("/gtd/api/act", json={"id": TID, "action": "next_action", "title": "치과에 전화하기",
+                                     "to": "project:U10"}).json()
+    assert r["ok"] and fake["st"][TID]["name"] == "치과에 전화하기" and fake["st"][TID]["project"] == "U10"
+    u = c.post(f"/gtd/api/undo/{r['action']['id']}").json()
+    assert u["ok"] and u["action"]["undone"]
+    assert fake["st"][TID]["name"] == "치과 예약" and fake["st"][TID]["list"] == "Inbox"
+    # 같은 처리를 두 번 되돌리지 않는다
+    assert c.post(f"/gtd/api/undo/{r['action']['id']}").status_code == 404
+
+
+def test_옮기기에_실패하면_바꾼_제목도_되돌리고_기록하지_않는다(fake):
+    c = fake["client"]
+    r = c.post("/gtd/api/act", json={"id": TID, "action": "next_action", "title": "새 제목",
+                                     "to": "project:없는곳"})
+    assert r.status_code == 502 and "없는 프로젝트" in r.json()["error"]
+    assert fake["st"][TID]["name"] == "치과 예약"
+    assert c.get("/gtd/api/history").json()["items"] == []
+
+
+def test_완료_되돌리기는_다시_연다(fake):
+    c = fake["client"]
+    r = c.post("/gtd/api/act", json={"id": TID, "action": "complete"}).json()
+    assert fake["st"][TID]["status"] == "completed"
+    # 이미 완료된 것은 다시 처리하지 않는다
+    assert c.post("/gtd/api/act", json={"id": TID, "action": "someday"}).status_code == 409
+    c.post(f"/gtd/api/undo/{r['action']['id']}")
+    assert fake["st"][TID]["status"] == "open" and ("reopen", TID) in fake["calls"]
+
+
+def test_다음_행동_추가는_프로젝트에만_되고_되돌리면_새_할_일을_버린다(fake):
+    c = fake["client"]
+    assert c.post("/gtd/api/act", json={"id": TID, "action": "add_next", "title": "x"}).status_code == 502
+    r = c.post("/gtd/api/act", json={"id": PID, "action": "add_next", "title": "상자 사기"}).json()
+    assert ("add", "상자 사기", "--to", "이사 준비") in fake["calls"]
+    c.post(f"/gtd/api/undo/{r['action']['id']}")
+    assert ("trash", "NewTodo123456") in fake["calls"]
+
+
+def test_넘김은_Things_를_건드리지_않는다(fake):
+    c = fake["client"]
+    assert c.post("/gtd/api/act", json={"id": TID, "action": "skip"}).json()["ok"]
+    assert fake["calls"] == []
+
+
+def test_잘못된_요청은_400(fake):
+    c = fake["client"]
+    assert c.post("/gtd/api/act", json={"id": "../x", "action": "complete"}).status_code == 400
+    assert c.post("/gtd/api/act", json={"id": TID, "action": "rm -rf"}).status_code == 400
+    assert c.post("/gtd/api/act", json={"id": TID, "action": "move", "to": "어디"}).status_code == 400
+    assert c.post("/gtd/api/act", json={"id": TID, "action": "set_when", "date": "내일"}).status_code == 400
+    assert c.post("/gtd/api/act", content=b"[1,2]", headers={"Content-Type": "application/json"}).status_code == 400
+    assert c.get("/gtd/api/item/..%2F..").status_code in (400, 404)
+
+
+def test_어제_처리는_되돌릴_수_없다(fake, conn):
+    c = fake["client"]
+    r = c.post("/gtd/api/act", json={"id": TID, "action": "someday"}).json()
+    conn.execute("UPDATE gtd_action SET day = '2020-01-01' WHERE id = ?", (r["action"]["id"],))
+    conn.commit()
+    assert c.post(f"/gtd/api/undo/{r['action']['id']}").status_code == 409
+
+
+def test_통계는_Logbook_완료와_탭_처리를_주별로_묶는다(fake, monkeypatch):
+    c = fake["client"]
+    now = gtd.now_kst()
+    monday = now - timedelta(days=now.weekday())
+    last_week = (monday - timedelta(days=3)).replace(hour=0, minute=30)   # 한국 시각 새벽(UTC 로는 전날)
+    rows = [("L1", "책 반납", monday.timestamp(), "completed"),
+            ("L2", "보고서", last_week.timestamp(), "completed"),
+            ("L3", "취소한 일", monday.timestamp(), "canceled")]
+    monkeypatch.setattr(gtd, "logbook", lambda: (rows, "db"))
+    gtd_routes._log_state["at"] = 0.0
+    c.post("/gtd/api/act", json={"id": TID, "action": "someday"})
+    d = c.get("/gtd/api/stats?refresh=1").json()
+    assert d["ok"] and len(d["weeks"]) == 12
+    this, prev = d["weeks"][-1], d["weeks"][-2]
+    assert this["complete"] == 1 and this["someday"] == 1 and this["total"] == 2
+    assert prev["complete"] == 1, "한국 시각 기준 주로 묶어야 한다"
+    assert d["this_week"] == 2 and d["last_week"] == 1
+    assert d["inbox"] == [] or isinstance(d["inbox"], list)
+
+
+def test_내역은_검색_종류_걸러내기와_완료_중복_제거(fake, monkeypatch):
+    c = fake["client"]
+    rows = [(TID, "치과 예약", time.time(), "completed"), ("L9", "우유 사기", time.time(), "completed")]
+    monkeypatch.setattr(gtd, "logbook", lambda: (rows, "db"))
+    gtd_routes._log_state["at"] = 0.0
+    c.post("/gtd/api/act", json={"id": TID, "action": "complete"})
+    gtd_routes._log_state["at"] = 0.0
+    items = c.get("/gtd/api/history").json()["items"]
+    assert sorted((x["src"], x["title"]) for x in items) == [("gtd", "치과 예약"), ("things", "우유 사기")]
+    assert [x["title"] for x in c.get("/gtd/api/history?q=우유").json()["items"]] == ["우유 사기"]
+    assert c.get("/gtd/api/history?kind=someday").json()["items"] == []
+    assert c.get("/gtd/api/history?q=%25").json()["items"] == []
+
+
+def test_split_reply_JSON_없으면_본문만():
+    body, recs, summary = gtd.split_reply("그냥 넘어가셔도 됩니다.")
+    assert body == "그냥 넘어가셔도 됩니다." and recs == [] and summary == ""
+    body, recs, _ = gtd.split_reply('끝 {"recs": [{"action": "trash", "label": "버리기"}]}')
+    assert body == "끝" and recs == [{"action": "trash", "label": "버리기"}]
+
+
+def test_location_of():
+    assert gtd.location_of({"project": "U10", "list": "Anytime"}) == "project:U10"
+    assert gtd.location_of({"list": "Inbox", "area": None}) == "list:Inbox"
+    assert gtd.location_of({"list": "Anytime", "area": "2. Area"}) == "area:2. Area"
+    assert gtd.location_of({"list": "Upcoming"}) == "list:Anytime"
+
+
+def test_화면이_뜬다(fake):
+    r = fake["client"].get("/gtd")
+    assert r.status_code == 200 and "gtd.js?v=" in r.text and 'href="/gtd"' in r.text
