@@ -384,3 +384,17 @@ def test_broken_ledger_row_does_not_stop_others():
     bad = dict(_linked(t, slots), things_uuid="BAD", fp_slots="{망가짐")
     acts = se.diff([bad, _linked(t, slots)], {"T1": t, "BAD": task("BAD")}, slots, [], NOW)
     assert kinds(acts) == ["error"]
+
+
+def test_check_only_tasks_are_not_placed(monkeypatch):
+    """반납일 알림('책 반납일정' 또는 library-loans 가 기억한 id)과 '확인용' 태그는 칸 배치 제안에서 빠진다."""
+    from app.integrations import check_only
+    monkeypatch.setattr(check_only, "library_ids", lambda: {"LIB"})
+    lib = task("A", "책 반납일정", "2026-12-18")
+    by_id = task("LIB", "도서관 반납 3권", "2026-12-18")
+    tagged = task("C", "통장 입금 확인", "2026-12-18")
+    tagged["tags"] = ["확인용"]
+    normal = task("D", "보고서", "2026-12-18")
+    acts = se.diff([], {"A": lib, "LIB": by_id, "C": tagged, "D": normal}, day("2026-12-18"), [], NOW)
+    assert [a["key"] for a in acts] == ["D"]
+    assert check_only.is_check_only({"title": "x", "tags": "1h, 확인용"}, set())   # GTD 쪽 쉼표 글 태그

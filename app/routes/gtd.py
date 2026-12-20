@@ -29,21 +29,8 @@ KIND_LABEL = {"complete": "완료", "next_action": "다음 행동", "add_next": 
               "skip": "넘김", "accept": "제안 → Things", "reject": "제안 안 함", "suggest": "제안 처리"}
 RULE_LABEL = {"inbox": "Inbox", "stalled": "다음 행동 없는 프로젝트", "stale": "오래 묵음", "suggest": "6블록 제안",
               "today": "Today", "project": "프로젝트", "recurring": "수시"}
-# 회차에서 뺄 도서 반납 할 일: ~/dev/library-loans 가 Things Today 에 넣는 '책 반납일정'(제목 또는 그 앱이 기억한 id)
-LIBRARY_TITLE = "책 반납일정"
-LIBRARY_STATE = Path.home() / "dev/library-loans/state.json"
-
-
-def _library_ids() -> set:
-    try:
-        tid = json.loads(LIBRARY_STATE.read_text(encoding="utf-8")).get("task_id")
-    except (OSError, ValueError, AttributeError):
-        return set()
-    return {tid} if tid else set()
-
-
-def _is_library(x: dict, ids: set) -> bool:
-    return (x.get("title") or "").strip() == LIBRARY_TITLE or x.get("id") in ids
+# 회차에서 뺄 확인용 할 일(도서 반납 알림·'확인용' 태그): 판별은 연동 엔진과 같은 공용 함수
+from app.integrations.check_only import is_check_only as _is_library, library_ids as _library_ids  # noqa: E402
 
 
 def _err(msg: str, code: int = 400):
