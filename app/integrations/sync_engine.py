@@ -184,6 +184,7 @@ def read_things(db_path, start: date, end: date, extra_uuids=()) -> dict[str, di
             "inbox": r["start"] == 0,          # Inbox 할 일. 날짜를 넣으면 Inbox 를 벗어나 Todoist 에서 지워진다
             "done": r["status"] == 3, "gone": bool(r["trashed"]) or r["status"] == 2,
             "confirmed": CONFIRM_TAG in tg,
+            "tags": tg,
         }
     return out
 
@@ -601,8 +602,12 @@ def diff(links: list[dict], things: dict[str, dict], slots: list[dict], events: 
                              slots=[slot_key(s) for s in cur]))
 
     # 3) 날짜가 정해졌지만 아직 칸이 없는 Things 할 일: 배치 제안(승인 필요)
+    from app.integrations.check_only import is_check_only, library_ids
+    lib = library_ids()
     for uuid, t in sorted(things.items(), key=lambda kv: (kv[1]["date"] or "", kv[1]["title"])):
         if uuid in linked_uuids or uuid in by_things or t["done"] or t["gone"] or not t["date"]:
+            continue
+        if is_check_only(t, lib):      # 반납일 알림·'확인용' 태그: 확인만 하는 일이라 칸에 놓지 않는다(2026-12-20)
             continue
         first_day = max(t["date"], today)
         plan = plan_placement(t, free, first_day, taken)
