@@ -170,9 +170,9 @@ class ThingsWriter:
 
     def _things_py(self, *args) -> dict:
         r = subprocess.run(["/usr/bin/python3", str(THINGS_PY), *args], capture_output=True, text=True, timeout=30)
-        try:
-            js = json.loads(r.stdout.strip().splitlines()[-1])
-        except (ValueError, IndexError):
+        from app.integrations.gtd import _last_json   # '\n' 으로만 나눠 읽는 공용 함수(메모 속 U+2028 대비)
+        js = _last_json(r.stdout.strip())
+        if not js:
             raise WriteError(f"things.py {args[0]} 실패: {(r.stderr or r.stdout)[-200:]}")
         if not js.get("ok"):
             raise WriteError(f"things.py {args[0]} 실패: {js.get('error')}")
