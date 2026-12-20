@@ -181,7 +181,7 @@
             <div class="gtd-ct">${esc(x.title || '(제목 없음)')}</div>
             <div class="gtd-cm"><span>${esc(x.where)}</span>${x.rule === 'project'
                 ? `<span class="gtd-pill${x.open_n ? '' : ' is-old'}">${x.open_n ? '남은 할 일 ' + x.open_n : '다음 행동 없음'}</span>`
-                : `<span class="gtd-pill${old}">${x.age}일째</span>`}${x.rule_label && S.group === 'daily' ? `<span>${esc(x.rule_label)}</span>` : ''}</div>
+                : `<span class="gtd-pill${old}">${x.age}일째</span>`}${x.rule_label && S.group === 'daily' ? `<span>${esc(x.rule_label)}</span>` : ''}${x.pick ? '<span class="gtd-pill is-pick">오늘의 2건</span>' : ''}</div>
             ${x.notes ? `<div class="gtd-cn">${esc(x.notes)}</div>` : ''}
         </button>`;
     }
@@ -207,7 +207,14 @@
         const syn = +(box.dataset.syncN || 0);
         const sync = S.group === 'daily'
             ? `<a class="gtd-sync${syn ? '' : ' is-zero'}" href="/sync"><span>6블록 칸 배치 승인함 · 대기 <b>${syn}</b>건 →</span></a>` : '';
-        box.innerHTML = head + (items.length ? items.map(cardHTML).join('') : `<p class="gtd-empty">${S.group === 'recurring' ? "'🔁 수시' 에 할 일이 없습니다." : '남은 것이 없습니다.'}</p>`) + sync + doneBlock(done);
+        // 제안 묶음: 새 제안 아래에 'Inbox에서 오늘의 2건'(기존 할 일이라 열어서 상담·처리)
+        let list = items.map(cardHTML).join('');
+        if (S.group === 'suggest') {
+            const sg = items.filter(isSug), pk = items.filter((x) => !isSug(x));
+            list = (sg.length ? sg.map(cardHTML).join('') : '<p class="gtd-empty">새 제안이 없습니다.</p>')
+                + (pk.length ? `<p class="gtd-sdhead">Inbox에서 오늘의 2건</p>` + pk.map(cardHTML).join('') : '');
+        }
+        box.innerHTML = head + (items.length ? list : `<p class="gtd-empty">${S.group === 'recurring' ? "'🔁 수시' 에 할 일이 없습니다." : '남은 것이 없습니다.'}</p>`) + sync + doneBlock(done);
         S.justDone = null;
     }
 

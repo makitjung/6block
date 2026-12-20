@@ -409,6 +409,13 @@ CREATE TABLE IF NOT EXISTS gtd_logbook (
 
 CREATE INDEX IF NOT EXISTS idx_gtd_logbook_day ON gtd_logbook(day);
 
+-- 제안 묶음의 'Inbox에서 오늘의 2건': 날마다 Inbox(확인용 제외)에서 무작위로 뽑아 그날 고정, 7일 안에 뽑힌 것은 다시 안 뽑음(2026-12-20)
+CREATE TABLE IF NOT EXISTS gtd_inbox_pick (
+    day TEXT NOT NULL,
+    things_id TEXT NOT NULL,
+    PRIMARY KEY (day, things_id)
+);
+
 -- 날마다 Inbox·후보 개수(후보를 읽을 때 그날 값을 덮어쓴다). Inbox 추이 그래프용.
 CREATE TABLE IF NOT EXISTS gtd_inbox_snap (
     day TEXT PRIMARY KEY,

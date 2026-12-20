@@ -1,6 +1,7 @@
 # GTD 검토 탭: Things 후보와 6블록 제안을 카드로 보고, 한 건씩 Claude 와 상담해 단추로 처리하고, 처리 내역·주별 통계를 본다
 import json
 import os
+import random
 import re
 import threading
 import time
@@ -265,7 +266,9 @@ def gtd_candidates(force: int = 0):
     projects = [_card(x, open_n=x.get("open_n", 0), open_todos=x.get("open_todos", []))
                 for x in groups.get("projects", [])]
     recurring = [_card(x) for x in groups.get("recurring", [])]     # Things 순서 그대로
-    sug = _sug_cards()
+    picks = _inbox_picks(groups.get("inbox", []), today)
+    inbox = [dict(c, pick=True) if c["id"] in picks else c for c in pick("inbox")]
+    sug = _sug_cards() + [c for c in inbox if c.get("pick")]
     counts = {"inbox": len(groups.get("inbox", [])), "projects": len(projects),
               "recurring": len(recurring), "suggest": len(sug)}
     with get_conn() as conn:
@@ -273,8 +276,29 @@ def gtd_candidates(force: int = 0):
             "SELECT * FROM gtd_action WHERE day = ? AND undone_at IS NULL ORDER BY id", (today,))]
     return {"ok": True, "source": data["source"], "at": data["at"], "age": data.get("age", 0),
             "daily": daily, "done_list": done_list,
-            "suggest": sug, "inbox": pick("inbox"), "projects": projects, "recurring": recurring,
+            "suggest": sug, "inbox": inbox, "projects": projects, "recurring": recurring,
             "counts": counts, "done_today": len(done)}
+
+
+PICK_N, PICK_GAP_DAYS = 2, 7
+
+
+def _inbox_picks(inbox: list[dict], today: str) -> set:
+    """제안 묶음의 'Inbox에서 오늘의 2건'. 그날 처음 볼 때 Inbox(확인용 제외, 최근 7일 안에 뽑힌 것 제외)에서
+    무작위로 뽑아 저장하고, 그날은 같은 것을 준다(2026-12-20 매킷)."""
+    with get_conn() as conn:
+        got = {r[0] for r in conn.execute("SELECT things_id FROM gtd_inbox_pick WHERE day = ?", (today,))}
+        if got:
+            return got
+        since = (date.fromisoformat(today) - timedelta(days=PICK_GAP_DAYS)).isoformat()
+        recent = {r[0] for r in conn.execute(
+            "SELECT things_id FROM gtd_inbox_pick WHERE day >= ? AND day < ?", (since, today))}
+        lib = _library_ids()
+        pool = [x["id"] for x in inbox if x["id"] not in recent and not _is_library(x, lib)]
+        chosen = random.sample(pool, min(PICK_N, len(pool)))
+        conn.executemany("INSERT OR IGNORE INTO gtd_inbox_pick (day, things_id) VALUES (?, ?)",
+                         [(today, t) for t in chosen])
+    return set(chosen)
 
 
 def _chat_rows(conn, tid: str) -> list[dict]:

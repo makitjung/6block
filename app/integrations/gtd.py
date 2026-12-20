@@ -84,7 +84,9 @@ function run(argv) {
       let pj = null;
       if (withProj) { try { const p = L.byId(x).project(); pj = p ? p.name() : null; } catch (e) {} }
       return [x, nm[i], ts(cr[i]), ts(md[i]), (no[i] || "").slice(0, 300), pj, tg[i] || ""]; }).filter(Boolean); };
-  const out = {today: bulk(T.lists.byName("Today").toDos, true), projects: [], recurring: []};
+  const out = {today: bulk(T.lists.byName("Today").toDos, true), projects: [], recurring: [], inbox_tags: {}};
+  const IB = T.lists.byName("Inbox").toDos, ibid = IB.id(), ibtg = IB.tagNames();   // Inbox 태그(오늘의 2건에서 확인용 빼기)
+  ibid.forEach((x, i) => { if (ibtg[i]) out.inbox_tags[x] = ibtg[i]; });
   pid.forEach((id, i) => { if (pst[i] !== "open") return;
     if (pn[i] === rec) { out.recurring = bulk(P.byId(id).toDos, false); return; }
     if (skip.includes(pn[i])) return;
@@ -117,7 +119,7 @@ def _load_extra() -> dict:
                      open_n=x[7]) for x in d["projects"]]
     # 다음 행동이 없는 프로젝트를 먼저, 그다음 남은 할 일이 적은 순
     projects.sort(key=lambda p: (p["open_n"] > 0, p["open_n"], p["cts"]))
-    return {"today": today, "projects": projects, "recurring": recurring}
+    return {"today": today, "projects": projects, "recurring": recurring, "inbox_tags": d.get("inbox_tags") or {}}
 
 
 def candidates(force: bool = False) -> dict:
@@ -140,7 +142,10 @@ def candidates(force: bool = False) -> dict:
         except Exception as ex:
             raise GtdError(f"Things 를 읽지 못했습니다: {type(ex).__name__} {str(ex)[:160]}") from None
         groups = dict(groups)
-        groups.update(_load_extra())
+        extra = _load_extra()
+        tags = extra.pop("inbox_tags", {})
+        groups.update(extra)
+        groups["inbox"] = [dict(x, tags=tags.get(x["id"], "")) for x in groups.get("inbox", [])]
         data = {"groups": groups, "source": src, "at": now_kst().strftime("%m/%d %H:%M")}
         c.update(at=time.time(), data=data)
         _save_cand()

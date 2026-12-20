@@ -4,7 +4,7 @@ GTD 탭에서 한 것과 같고, 처리 내역에는 '대화'(source=chat)로 �
 
   gtd_cli.py list [회차|제안|inbox|프로젝트|수시|all] [--json] [--force]   묶음별 후보(기본 회차)
   gtd_cli.py show <id> [--json]                                           한 건 자세히(메모·제안 근거·최근 처리)
-  gtd_cli.py act <id> <처리> [--title T] [--date YYYY-MM-DD] [--to 곳] [--target 할일id] [--summary "요약"] [--group 묶음] [--json]
+  gtd_cli.py act <id> <처리> [--title T] [--date YYYY-MM-DD] [--to 곳] [--target 할일id] [--summary "요약"] [--group 묶음] [--check|--no-check] [--json]
   gtd_cli.py undo <처리번호> [--json]                                      오늘 처리한 것 되돌리기
   gtd_cli.py today [--json]                                               오늘 처리 내역(되돌리기 번호 포함)
   gtd_cli.py summary [--json]                                             오늘 회차 남은 수·새 제안 수(가벼움)
@@ -14,6 +14,7 @@ GTD 탭에서 한 것과 같고, 처리 내역에는 '대화'(source=chat)로 �
      수시('🔁 수시')는 보기만 한다(편집은 GTD 탭 수시 묶음에서)
      제안(sg…)은 accept(수락, [--to inbox|project:|area:] [--title] [--date]) reject(거절)
 프로젝트의 남은 할 일은 act <프로젝트id> <처리> --target <할일id>, 프로젝트에 새 할 일은 act <프로젝트id> add_next.
+확인만 하면 되는 일(날짜 확인·알림 성격)을 새로 넣을 때는 --check(Things 태그 '확인용', 회차·칸 배치에서 빠짐). 제안이 '확인용'으로 본 것을 아니라고 하면 --no-check.
 """
 import json
 import os
@@ -184,6 +185,8 @@ def cmd_act(pos, opt):
     for k in ("title", "date", "to", "target"):
         if k in opt:
             body[k] = opt[k]
+    if opt.get("check") or opt.get("no-check"):     # 새로 넣는 할 일(add_next·accept)에 '확인용' 태그를 붙일지
+        body["check_only"] = bool(opt.get("check"))
     d = call("POST", "/gtd/api/act", body)
     a = d["action"]
     if opt.get("json"):

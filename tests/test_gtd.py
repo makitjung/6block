@@ -489,6 +489,9 @@ def test_CLI_는_같은_API_로_목록_처리_되돌리기를_한다(fake, monke
     with pytest.raises(cli.CliError):
         cli.cmd_act([TID, "없는처리"], {})
     assert cli.main(["list", "없는묶음"]) == 2
+    cli.cmd_act([PID, "추가"], {"title": "반납일 보기", "check": True})
+    add = [x for x in fake["calls"] if x[0] == "add"][-1]
+    assert add[add.index("--tags") + 1] == "확인용"
 
 
 def test_삭제된_할_일은_409_로_이미_삭제라고_알린다(fake):
@@ -531,3 +534,34 @@ def test_확인용_체크는_새_할_일에_태그를_붙인다(fake):
     c.post("/gtd/api/recurring", json={"op": "add", "title": "카드 결제일 보기", "check_only": True})
     add = [a for a in fake["calls"] if a[0] == "add"][-1]
     assert add[add.index("--tags") + 1] == "확인용"
+
+
+def test_제안_묶음에_Inbox_오늘의_2건이_하루_고정으로_붙는다(fake, monkeypatch):
+    import time as _t
+    from app.db import get_conn
+    now = _t.time()
+    ib = fake["groups"]["inbox"]
+    ib += [{"rule": "inbox", "id": f"InBx{i:08d}", "title": f"인박스 {i}", "where": "Inbox", "notes": "",
+            "cts": now, "mts": now, "tags": ""} for i in range(4)]
+    ib.append({"rule": "inbox", "id": "ChkOnly12345", "title": "카드 결제일", "where": "Inbox", "notes": "",
+               "cts": now, "mts": now, "tags": "확인용"})
+    c = fake["client"]
+    today = gtd_routes._today()
+    old = (gtd.now_kst().date() - timedelta(days=3)).isoformat()
+    with get_conn() as conn:   # 3일 전에 뽑힌 것은 다시 안 뽑는다
+        conn.executemany("INSERT INTO gtd_inbox_pick (day, things_id) VALUES (?, ?)",
+                         [(old, TID), (old, "InBx00000000"), (old, "InBx00000001")])
+    d = c.get("/gtd/api/candidates").json()
+    picks = [x for x in d["suggest"] if x.get("pick")]
+    assert {x["id"] for x in picks} == {"InBx00000002", "InBx00000003"}      # 확인용·최근 뽑힌 것 제외
+    assert d["counts"]["suggest"] == len(d["suggest"])
+    assert {x["id"] for x in d["inbox"] if x.get("pick")} == {"InBx00000002", "InBx00000003"}
+    monkeypatch.setattr(gtd_routes.random, "sample", lambda pool, k: pytest.fail("그날은 다시 뽑지 않는다"))
+    assert {x["id"] for x in c.get("/gtd/api/candidates").json()["suggest"] if x.get("pick")} == {x["id"] for x in picks}
+    # 제안 묶음에서 처리하면 그 묶음 맨 아래(done_list grp=suggest), Inbox 목록에서도 빠진다
+    fake["st"]["InBx00000002"] = dict(fake["st"][TID], id="InBx00000002", name="인박스 2")
+    assert c.post("/gtd/api/act", json={"id": "InBx00000002", "action": "skip", "grp": "suggest"}).json()["ok"]
+    d = c.get("/gtd/api/candidates").json()
+    assert d["done_list"][-1]["grp"] == "suggest" and "InBx00000002" not in [x["id"] for x in d["inbox"]]
+    with get_conn() as conn:
+        assert conn.execute("SELECT COUNT(*) FROM gtd_inbox_pick WHERE day = ?", (today,)).fetchone()[0] == 2
