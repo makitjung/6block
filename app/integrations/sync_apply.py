@@ -267,6 +267,9 @@ def execute(a: dict, sb, th, slots: list[dict], now, links_by_key: dict, events=
         return {"things_uuid": uuid, "gcal_event_id": d.get("event") or link.get("gcal_event_id")}
     if k == "place_task":
         _place(sb, by_key, d["slots"], a["key"])
+        first = d["slots"][0]["slot"].split("/")[0] if d.get("slots") else None
+        if first and d.get("date") and first != d["date"]:
+            th.set_when(a["key"], first)      # 다른 날 칸에 놓았으면 Things 날짜도 그날로(그날 Today 에 뜨게)
         return {"things_uuid": a["key"], "origin": "things"}
     if k == "cal_todo":
         if not d.get("slots"):

@@ -232,3 +232,20 @@ def test_apply_runs_one_at_a_time(tmp_path, monkeypatch):
                   "--log", str(tmp_path / "l.log")])
     assert rc == 0 and not called
     held.close()
+
+
+def test_place_on_other_day_moves_things_date():
+    """할 일 날짜(지난 날 등)와 다른 날 칸에 놓으면 Things 날짜를 그 칸 날짜로 맞춘다. 같은 날이면 건드리지 않는다."""
+    slots = day("2026-12-19")
+    sb, th = FakeSB(slots), sa.FakeThings()
+    free = [s for s in slots if s["text"] == ""][:1]
+    a = se._act("place_task", "T1", "보고서", approval=True, reason="r", date="2026-12-09",
+                slots=[{"slot": se.slot_key(free[0]), "slot_id": free[0]["id"], "start": "", "end": "",
+                        "text": "보고서"}])
+    sa.execute(a, sb, th, slots, NOW, {})
+    assert ("set_when", "T1", "2026-12-19") in [c[:3] for c in th.calls]
+    th2 = sa.FakeThings()
+    a["detail"]["date"] = "2026-12-19"
+    a["detail"]["slots"][0]["slot"] = se.slot_key([s for s in slots if s["text"] == ""][0])
+    sa.execute(a, FakeSB(day("2026-12-19")), th2, day("2026-12-19"), NOW, {})
+    assert not [c for c in th2.calls if c[0] == "set_when"]
