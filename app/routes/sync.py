@@ -16,6 +16,11 @@ def _conn():
     return sync_apply.pending_conn(config.DB_PATH.parent / "sync.db")
 
 
+def _write_live() -> bool:
+    """서버에는 쓰기 환경값이 없으므로, 5분 작업이 최근 쓰기 모드로 돌았는지로 판단한다."""
+    return sync_apply.live_mode(config.DB_PATH.parent / "sync_shadow_latest.json") == "apply"
+
+
 @router.get("/sync")
 def sync_view(request: Request, msg: str = ""):
     conn = _conn()
@@ -30,7 +35,7 @@ def sync_view(request: Request, msg: str = ""):
         conn.close()
     return templates.TemplateResponse(request, "sync_pending.html", {
         "new": new, "recent": recent, "msg": msg,
-        "write_on": sync_apply.live_mode(config.DB_PATH.parent / "sync_shadow_latest.json") == "apply", "exec_kinds": sync_apply.APPROVAL_KINDS_EXEC})
+        "write_on": _write_live(), "exec_kinds": sync_apply.APPROVAL_KINDS_EXEC})
 
 
 def _decide(pid: int, status: str) -> bool:
@@ -48,7 +53,7 @@ def _decide(pid: int, status: str) -> bool:
 @router.post("/sync/approve/{pid}")
 def sync_approve(pid: int):
     ok = _decide(pid, "approved")
-    msg = ("승인했습니다. 5분 안에 반영됩니다" if sync_apply.write_enabled() else
+    msg = ("승인했습니다. 5분 안에 반영됩니다" if _write_live() else
            "승인했습니다. 연동 쓰기가 아직 꺼져 있어, 켠 뒤 반영됩니다") if ok else "이미 처리된 제안입니다"
     return RedirectResponse(f"/sync?msg={msg}", status_code=303)
 
