@@ -319,3 +319,11 @@ def test_처리_뒤_메모를_고쳤으면_되돌릴_때_메모는_두고_처리
     fake["st"][TID]["notes"] += "\n내가 더 적음"
     assert c.post(f"/gtd/api/undo/{r['action']['id']}").json()["ok"]
     assert fake["st"][TID]["notes"].endswith("내가 더 적음") and fake["st"][TID]["list"] == "Inbox"
+
+
+def test_메모를_고쳐_되돌리기에서_남기면_알려_준다(fake):
+    c = fake["client"]
+    r = c.post("/gtd/api/act", json={"id": TID, "action": "someday", "summary": "언젠가로"}).json()
+    fake["st"][TID]["notes"] = "다르게 고침"
+    u = c.post(f"/gtd/api/undo/{r['action']['id']}").json()
+    assert u["ok"] and "요약 줄은 그대로" in u["warn"] and fake["st"][TID]["notes"] == "다르게 고침"

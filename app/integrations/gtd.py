@@ -355,6 +355,17 @@ SUG_ACTIONS = ("accept", "reject")      # 6블록 제안 카드 전용
 _DATE_RE = re.compile(r"^\d{4}-\d{2}-\d{2}$")
 
 
+def _valid_date(d: str) -> bool:
+    """YYYY-MM-DD 모양이고 실제 있는 날짜인지(2026-99-99 같은 값은 거른다)."""
+    if not _DATE_RE.match(d):
+        return False
+    try:
+        datetime.strptime(d, "%Y-%m-%d")
+    except ValueError:
+        return False
+    return True
+
+
 def clean_rec(x, sug: bool = False) -> dict | None:
     """추천 한 개를 검사해 쓸 수 있는 모양으로만 돌려준다(모르는 값은 버린다).
 
@@ -376,7 +387,7 @@ def clean_rec(x, sug: bool = False) -> dict | None:
             rec["title"] = t
         d = str(x.get("date") or "")
         if d:
-            if not _DATE_RE.match(d):
+            if not _valid_date(d):
                 return None
             rec["date"] = d
         return rec
@@ -394,7 +405,7 @@ def clean_rec(x, sug: bool = False) -> dict | None:
         rec["to"] = to
     if a == "set_when":
         d = str(x.get("date") or "")
-        if not _DATE_RE.match(d):
+        if not _valid_date(d):
             return None
         rec["date"] = d
     return rec

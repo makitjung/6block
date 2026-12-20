@@ -395,7 +395,7 @@
         const d = await postJSON('/gtd/api/undo/' + aid, {});
         $('#gtd-undo').hidden = true;
         if (!d.ok) { toast(d.error); return; }
-        toast('되돌렸습니다: ' + d.action.title);
+        toast('되돌렸습니다: ' + d.action.title + (d.warn ? ' · ' + d.warn : ''));
         await loadCandidates(true);
         refreshSide();
     }

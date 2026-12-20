@@ -339,6 +339,7 @@ def _apply(rec: dict, tid: str, snap: dict) -> tuple[str, dict]:
             raise GtdError("다음 행동 추가는 프로젝트에만 할 수 있습니다.")
         d = gtd.things_cmd("add", rec["title"], "--to", snap["name"])
         undo["new_id"] = d.get("id") or ""
+        undo["add_title"] = rec["title"]
         return f"프로젝트에 '{rec['title']}' 추가", undo
     if a == "set_when":
         gtd.things_cmd("set-when", tid, rec["date"])
@@ -364,7 +365,7 @@ def _note_line(summary: str) -> str:
 def _add_note(tid: str, snap: dict, summary: str, undo: dict) -> str:
     """상담 요약을 Things 메모 끝에 한 줄 덧붙인다(기존 메모 보존). 실패해도 처리는 그대로 두고 알림 글만 준다."""
     old = snap.get("notes") or ""
-    new = (old.rstrip() + "\n" if old.strip() else "") + _note_line(summary)
+    new = old + ("" if not old or old.endswith("\n") else "\n") + _note_line(summary)
     try:
         gtd.things_cmd("set-notes", tid, new)
     except GtdError as ex:
@@ -373,20 +374,23 @@ def _add_note(tid: str, snap: dict, summary: str, undo: dict) -> str:
     return ""
 
 
-def _restore_note(tid: str, undo: dict):
-    """덧붙인 요약 줄을 걷어 낸다. 처리 뒤 메모를 손댔으면 덮어쓰지 않는다."""
+def _restore_note(tid: str, undo: dict) -> str:
+    """덧붙인 요약 줄을 걷어 낸다. 처리 뒤 메모를 손댔으면 덮어쓰지 않고 그 사실을 글로 준다."""
     if "old_notes" not in undo:
-        return
+        return ""
     cur = gtd.snapshot(tid)
-    if cur and (cur.get("notes") or "").strip() == undo["new_notes"].strip():
+    # Things 가 메모 끝 공백을 다듬을 수 있어 끝 공백만 무시하고 비교한다
+    if cur and (cur.get("notes") or "").rstrip() == undo["new_notes"].rstrip():
         gtd.things_cmd("set-notes", tid, undo["old_notes"])
+        return ""
+    return "처리 뒤 메모가 바뀌어 요약 줄은 그대로 두었습니다."
 
 
-def _revert(a: str, tid: str, undo: dict):
+def _revert(a: str, tid: str, undo: dict) -> str:
     """처리를 되돌린다. 위치를 먼저 돌리고 날짜·제목·메모를 맞춘다. 중간에 실패하면 한 일을 밝혀 알린다."""
     _revert_main(a, tid, undo)
     try:
-        _restore_note(tid, undo)
+        return _restore_note(tid, undo)
     except GtdError as ex:
         raise GtdError(f"처리는 되돌렸지만 메모의 요약 줄은 남았습니다: {ex}") from None
 
@@ -400,6 +404,10 @@ def _revert_main(a: str, tid: str, undo: dict):
         if a == "add_next":
             if not undo.get("new_id"):
                 raise GtdError("새로 만든 할 일의 id 를 몰라 지우지 못했습니다. Things 에서 직접 지워 주세요.")
+            cur = gtd.snapshot(undo["new_id"])
+            if cur and cur.get("list") != "Trash" and (cur.get("status") != "open" or
+                                                       (undo.get("add_title") and cur.get("name") != undo["add_title"])):
+                raise GtdError("새로 만든 할 일을 그 뒤 Things 에서 손대 지우지 않았습니다.")
             gtd.things_cmd("trash", undo["new_id"])
             return
         if a == "skip":
@@ -462,8 +470,7 @@ def _act_sync(tid: str, rec: dict, rule: str, summary: str):
         except Exception as ex:
             # 기록을 못 남기면 되돌릴 길도 없으니, Things 쪽을 곧바로 원래대로 돌린다(Codex 검토 3)
             try:
-                _revert(rec["action"], tid, undo)
-                note = "Things 는 원래대로 돌렸습니다."
+                note = ("Things 는 원래대로 돌렸습니다. " + _revert(rec["action"], tid, undo)).strip()
             except GtdError as ex2:
                 note = f"Things 를 원래대로 돌리지도 못했습니다: {ex2}"
             return _err(f"처리 기록을 저장하지 못했습니다({type(ex).__name__}). {note}", 500)
@@ -488,8 +495,10 @@ def _sug_add(r: dict, rec: dict, summary: str = "") -> tuple[str, str]:
     if d:
         args += ["--when", d]
     new_id = gtd.things_cmd(*args).get("id") or ""
+    where = "Inbox" if to == "inbox" else name
     if not new_id:
-        raise GtdError("Things 에 넣었지만 새 할 일 id 를 받지 못했습니다. Things Inbox 를 확인해 주세요.")
+        # 할 일은 생겼을 수 있으니 제안은 수락으로 적어 두 번 넣지 않게 한다(되돌리기는 막힌다, Codex 검토 A1)
+        return "", f"'{title}' → Inbox(새 id 를 못 받아 되돌릴 수 없음, Things 확인)"
     if kind == "area":
         try:
             gtd.things_cmd("move", new_id, to)
@@ -497,9 +506,9 @@ def _sug_add(r: dict, rec: dict, summary: str = "") -> tuple[str, str]:
             try:
                 gtd.things_cmd("trash", new_id)
             except GtdError:
-                raise GtdError(f"{ex} 새 할 일은 Inbox 에 남았습니다.") from None
+                raise GtdError(f"{ex} 새 할 일을 지우지도 못해 Things Inbox 에 '{title}' 가 남았을 수 있습니다. "
+                               "Things 에서 확인해 주세요.") from None
             raise
-    where = "Inbox" if to == "inbox" else name
     return new_id, f"'{title}' → {where}" + (f" · {d}" if d else "")
 
 
@@ -517,6 +526,7 @@ def _act_suggest(sid: int, rec: dict, summary: str):
         if a == "accept":
             try:
                 undo["new_id"], detail = _sug_add(r, rec, summary)
+                undo["new_title"] = rec.get("title") or r["title"]
             except GtdError as ex:
                 return _err(str(ex), 502)
         else:
@@ -530,12 +540,17 @@ def _act_suggest(sid: int, rec: dict, summary: str):
                     note.append("Things 에 넣은 할 일은 휴지통으로 보냈습니다.")
                 except GtdError as ex2:
                     note.append(f"Things 에 넣은 할 일을 지우지 못했습니다: {ex2}")
-            if stage == "record":
-                c = _sconn()
+            # 상태 저장이 실패했거나 기록이 실패했으면 제안을 새 것으로 되살린다(이미 new 면 아무 일도 없다)
+            if stage in ("decide", "record"):
                 try:
-                    suggest_store.restore(c, sid)
-                finally:
-                    c.close()
+                    c = _sconn()
+                    try:
+                        if suggest_store.restore(c, sid):
+                            note.append("제안은 다시 새 제안으로 되살렸습니다.")
+                    finally:
+                        c.close()
+                except Exception as ex3:
+                    note.append(f"제안을 되살리지 못했습니다({type(ex3).__name__}). 화면을 새로 읽어 확인해 주세요.")
             return " ".join(note)
 
         try:
@@ -547,31 +562,41 @@ def _act_suggest(sid: int, rec: dict, summary: str):
         except Exception as ex:
             return _err(f"제안 상태를 적지 못했습니다({type(ex).__name__}). {rollback('decide')}", 500)
         if not ok:
-            return _err(f"그 사이 다른 곳에서 처리된 제안입니다. {rollback('decide')}", 409)
+            return _err(f"그 사이 다른 곳에서 처리된 제안입니다. {rollback('race')}", 409)
         snap = {"name": r["title"]}
         try:
             with get_conn() as conn:
                 row = _record(conn, tid, snap, rec, detail, summary, "suggest", undo)
         except Exception as ex:
-            return _err(f"처리 기록을 저장하지 못했습니다({type(ex).__name__}). 제안은 되살렸습니다. "
-                        f"{rollback('record')}", 500)
+            return _err(f"처리 기록을 저장하지 못했습니다({type(ex).__name__}). {rollback('record')}", 500)
         return {"ok": True, "action": _action_row(row)}
 
 
 def _undo_suggest(r, undo: dict):
     """제안 처리 되돌리기: 넣은 할 일을 휴지통으로(아직 열린 채일 때만) 보내고 제안을 새 것으로 되살린다."""
+    trashed = False
     if r["action"] == "accept":
         nid = undo.get("new_id") or ""
-        cur = gtd.snapshot(nid) if nid else None
+        if not nid:
+            raise GtdError("넣은 할 일의 id 를 몰라 되돌리지 않았습니다. Things 에서 직접 지워 주세요.")
+        cur = gtd.snapshot(nid)
         if cur and cur.get("list") != "Trash":
             if cur.get("status") != "open":
                 raise GtdError("Things 에서 이미 완료한 할 일이라 되돌리지 않았습니다.")
+            # 넣은 뒤 Things 에서 제목을 고쳤으면 쓰고 있는 할 일로 보고 지우지 않는다(Codex 검토 A3)
+            if undo.get("new_title") and cur.get("name") != undo["new_title"]:
+                raise GtdError("넣은 뒤 Things 에서 제목이 바뀌어 되돌리지 않았습니다.")
             gtd.things_cmd("trash", nid)
-    c = _sconn()
+            trashed = True
     try:
-        suggest_store.restore(c, undo.get("sid") or gtd.sug_id(r["things_id"]))
-    finally:
-        c.close()
+        c = _sconn()
+        try:
+            suggest_store.restore(c, undo.get("sid") or gtd.sug_id(r["things_id"]))
+        finally:
+            c.close()
+    except Exception as ex:
+        raise GtdError(("넣은 할 일은 휴지통으로 보냈지만 " if trashed else "") +
+                       f"제안을 되살리지 못했습니다({type(ex).__name__}).") from None
 
 
 @router.post("/gtd/api/undo/{aid}")
@@ -610,9 +635,10 @@ def gtd_undo(aid: int):
             # 처리 뒤 Things 에서 다른 곳으로 옮겼으면 그 변경을 덮어쓰지 않는다(Codex 검토 2회차 4)
             if undo.get("new_loc") and gtd.location_of(cur) != undo["new_loc"]:
                 return _err("처리 뒤 Things 에서 위치가 바뀌어 되돌리지 않았습니다.", 409)
+        warn = ""
         try:
             if a not in gtd.SUG_ACTIONS:
-                _revert(a, tid, undo)
+                warn = _revert(a, tid, undo)
         except GtdError as ex:
             return _err(f"되돌리지 못했습니다. {ex}", 502)
         try:
@@ -623,7 +649,7 @@ def gtd_undo(aid: int):
         except Exception as ex:
             return _err(f"Things 는 되돌렸지만 기록을 고치지 못했습니다({type(ex).__name__}). "
                         "다시 누르지 말고 Things 에서 상태를 확인해 주세요.", 500)
-    return {"ok": True, "action": _action_row(row)}
+    return {"ok": True, "action": _action_row(row), "warn": warn}
 
 
 # ---------------------------------------------------------------------------

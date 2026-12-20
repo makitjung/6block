@@ -172,3 +172,24 @@ def test_accept_with_summary_puts_line_in_new_notes(client, things):
     assert r["ok"] and r["action"]["summary"] == "30분짜리라 U30 에 넣음"
     notes = calls[0][calls[0].index("--notes") + 1]
     assert notes.startswith("시험이 다가옴\n(6블록 제안") and notes.endswith("처리] 30분짜리라 U30 에 넣음")
+
+
+def test_undo_refuses_when_title_changed_and_no_id_blocks_duplicate(client, things, monkeypatch):
+    st, calls = things
+    sid = _seed()
+    r = client.post("/gtd/api/act", json={"id": f"sg{sid}", "action": "accept"}).json()
+    st["NewTodo000001"]["name"] = "내가 고친 제목"
+    assert client.post(f"/gtd/api/undo/{r['action']['id']}").status_code == 502
+    assert _status(sid) == "accepted" and ("trash", "NewTodo000001") not in calls
+    # 새 id 를 못 받아도 제안은 수락으로 적혀 다시 넣을 수 없다
+    sid2 = _seed("제어 1장 읽기")
+    monkeypatch.setattr(gtd, "things_cmd", lambda *a: {"ok": True})
+    r2 = client.post("/gtd/api/act", json={"id": f"sg{sid2}", "action": "accept"}).json()
+    assert r2["ok"] and _status(sid2) == "accepted"
+    assert client.post(f"/gtd/api/undo/{r2['action']['id']}").status_code == 502
+
+
+def test_impossible_date_rejected(client, things):
+    sid = _seed()
+    assert client.post("/gtd/api/act", json={"id": f"sg{sid}", "action": "accept",
+                                             "date": "2026-99-99"}).status_code == 400
