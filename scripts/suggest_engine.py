@@ -83,17 +83,14 @@ PROMPT = """너는 매킷의 일정 비서다. 아래 기록들을 보고 오늘
 """
 
 
-DRY = "--dry" in sys.argv
-
-
 def _alert(msg: str):
     # 새벽에 조용히 바뀌지 않게 운영봇으로 알린다(실패해도 제안 만들기는 계속)
     try:
         sys.path.insert(0, str(HOME / "dev/_ops/tg"))
         import tg
         tg.send("ops", msg[:400])
-    except Exception:
-        pass
+    except Exception as e:      # 알림이 안 가도 로그에는 남긴다(Codex 검토 1)
+        print(datetime.now().strftime("%m-%d %H:%M"), f"운영봇 알림 실패: {type(e).__name__} {str(e)[:120]}", flush=True)
 
 
 def model_setting() -> str:
@@ -104,7 +101,7 @@ def model_setting() -> str:
             row = conn.execute("SELECT value FROM app_settings WHERE key = 'suggest_model'").fetchone()
         finally:
             conn.close()
-        v = (row[0] if row else "").strip()
+        v = str(row[0] if row and row[0] is not None else "").strip()
     except sqlite3.Error:
         v = ""
     return v if re.fullmatch(r"gemini-[a-z0-9.\-]{1,40}|claude-sonnet", v) else DEFAULT_MODEL
@@ -115,7 +112,7 @@ def ask_claude(prompt: str) -> str:
                "--no-session-persistence", "--output-format", "text"], timeout=600, input=prompt)
 
 
-def ask_model(prompt: str, model: str) -> tuple[str, str]:
+def ask_model(prompt: str, model: str, dry: bool = False) -> tuple[str, str]:
     """(답, 실제로 쓴 모델·경로). Gemini 가 실패하거나 JSON 을 못 주면 claude -p(구독)로 한 번 대신한다."""
     if model.startswith("gemini-"):
         try:
@@ -123,9 +120,9 @@ def ask_model(prompt: str, model: str) -> tuple[str, str]:
             parse_items(out)      # 형식이 맞는지 여기서 확인(틀리면 Claude 로)
             return out, model
         except Exception as e:
-            note = f"Gemini({model}) 실패 → Claude 로 대신: {str(e)[:160]}"
+            note = f"Gemini({model}) 실패 → Claude 로 대신 시도(그것도 실패하면 실패 알림이 따로 갑니다): {str(e)[:160]}"
             print(datetime.now().strftime("%m-%d %H:%M"), note, flush=True)
-            if not DRY:
+            if not dry:
                 _alert(f"[6블록 할 일 제안] {note}")
             return ask_claude(prompt), "claude-sonnet(대신)"
     return ask_claude(prompt), "claude-sonnet"
@@ -155,7 +152,7 @@ def run(day: date, dry: bool = False, model: str = "") -> str:
     body = "\n\n".join(f"### {k}\n{v}" for k, v in m.items() if v)
     body += "\n\n### 이미 제안한 것(상태)\n" + "\n".join(f"- {h['title']} ({h['status']})" for h in hist)
     prompt = f"오늘: {day.isoformat()}({'월화수목금토일'[day.weekday()]})\n{PROMPT}\n{body}"
-    out, used = ask_model(prompt, model or model_setting())
+    out, used = ask_model(prompt, model or model_setting(), dry)
     items = parse_items(out)
     if dry:
         return json.dumps(items, ensure_ascii=False, indent=1) + f"\n(재료 {len(body)}자, 모델 {used}, 넣지 않음)"

@@ -37,7 +37,6 @@ def test_gemini_used_then_falls_back_to_claude(monkeypatch):
     e = _engine()
     calls, alerts = [], []
     monkeypatch.setattr(e, "_alert", alerts.append)
-    monkeypatch.setattr(e, "DRY", False)
 
     def sh(cmd, timeout=90, **kw):
         calls.append(cmd[0])

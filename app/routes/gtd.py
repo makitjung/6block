@@ -150,7 +150,7 @@ def _refresh_badge():
         today = _today()
         _set_badge(gtd.candidates()["groups"], _done_today(today), today)
     except Exception:
-        _badge["at"] = time.time()       # 실패해도 5분 동안은 다시 부르지 않는다
+        _badge["at"] = time.time() - BADGE_TTL + 60     # 실패하면 1분 뒤에 다시(Codex 검토 4)
     finally:
         _badge["busy"] = False
 
@@ -551,22 +551,22 @@ async def gtd_act(request: Request):
     summary = " ".join(str(body.get("summary") or "").split())[:300]
     if sid is not None:
         return await run_in_threadpool(_act_suggest, sid, rec, summary)
+    parent = ""
     if rec.get("target"):
-        # 프로젝트 상담에서 고른 남은 할 일 하나에 한다. 그 프로젝트의 할 일이 맞는지 먼저 본다
-        target = rec.pop("target")
-        try:
-            parent = await run_in_threadpool(gtd.snapshot, tid)
-        except GtdError as ex:
-            return _err(str(ex), 503)
-        if not parent or parent.get("kind") != "project" or \
-                target not in {t.get("id") for t in parent.get("open_todos") or []}:
-            return _err("그 프로젝트의 남은 할 일이 아닙니다(이미 처리했을 수 있습니다).", 409)
-        tid = target
-    return await run_in_threadpool(_act_sync, tid, rec, str(body.get("rule") or "")[:20], summary)
+        # 프로젝트 상담에서 고른 남은 할 일 하나에 한다. 소속 확인은 쓰기 잠금 안에서(Codex 검토 2)
+        parent, tid = tid, rec.pop("target")
+    return await run_in_threadpool(_act_sync, tid, rec, str(body.get("rule") or "")[:20], summary, parent)
 
 
-def _act_sync(tid: str, rec: dict, rule: str, summary: str):
+def _act_sync(tid: str, rec: dict, rule: str, summary: str, parent: str = ""):
     with _WRITE_LOCK:
+        if parent:
+            try:
+                p = gtd.snapshot(parent)
+            except GtdError as ex:
+                return _err(str(ex), 503)
+            if not p or p.get("kind") != "project" or tid not in {t.get("id") for t in p.get("open_todos") or []}:
+                return _err("그 프로젝트의 남은 할 일이 아닙니다(이미 처리했을 수 있습니다).", 409)
         try:
             snap = gtd.snapshot(tid)
             if not snap or snap.get("list") == "Trash":
