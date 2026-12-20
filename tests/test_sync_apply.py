@@ -42,9 +42,9 @@ def world(monkeypatch, tmp_path):
     return st
 
 
-def _run(world, th=None):
+def _run(world, th=None, log_path=None):
     return sa.run_apply(blocks_db="x", things_db="y", sync_db=world["db"], base_url="http://t",
-                        things_writer=th or sa.FakeThings(), now=NOW)
+                        things_writer=th or sa.FakeThings(), now=NOW, log_path=log_path)
 
 
 def test_write_gate_off_by_default(monkeypatch, tmp_path):
@@ -164,7 +164,8 @@ def test_sync_page_and_approve(client):
     pid = _seed_pending()
     r = client.get("/sync")
     assert r.status_code == 200 and "보고서" in r.text and "2026-12-19/B1/1" in r.text
-    assert "쓰기가 꺼져" in r.text
+    assert "쓰기가 지금 돌고 있지 않습니다" in r.text
+    assert "/sync" in client.get("/suggest").text and "기다리는 제안 1건" in client.get("/suggest").text
     r = client.post(f"/sync/approve/{pid}", follow_redirects=False)
     assert r.status_code == 303
     r = client.post(f"/sync/reject/{pid}", follow_redirects=False)     # 이미 승인한 것은 못 바꾼다
@@ -205,3 +206,14 @@ def test_stale_approval_is_not_applied(world):
     rep = _run(world)
     assert rep["approved"] == [] and world["sb"].calls == []
     assert c.execute("SELECT status FROM sync_pending ORDER BY id LIMIT 1").fetchone()[0] == "stale"
+
+
+def test_live_mode_and_apply_report(tmp_path, world):
+    latest = tmp_path / "sync_shadow_latest.json"
+    assert sa.live_mode(latest) == ""                       # 파일 없음
+    _run(world, sa.FakeThings(), log_path=tmp_path / "sync_shadow.log")
+    assert sa.live_mode(latest) == "apply"
+    import os, time
+    old = time.time() - 3600
+    os.utime(latest, (old, old))
+    assert sa.live_mode(latest) == ""                       # 20분 넘게 안 돌면 꺼진 것으로 본다

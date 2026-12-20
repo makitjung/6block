@@ -598,6 +598,42 @@ def actions_digest(acts) -> str:
     return hashlib.sha1(raw.encode()).hexdigest()
 
 
+def write_report(log_path, summary: dict, acts: list, mode: str, extra: dict | None = None) -> bool:
+    """회차 결과를 로그(바뀐 때만, 5MB 회전)와 표시용 _latest.json(매번, 통째로 바꿈)에 남긴다. 로그를 썼으면 True."""
+    log_path = Path(log_path)
+    log_path.parent.mkdir(parents=True, exist_ok=True)
+    latest = log_path.with_name(log_path.stem + "_latest.json")   # 표시용(gtd_daily·sixblock.py·/sync 가 읽음)
+    digest = actions_digest(acts)
+    prev = None
+    try:
+        prev = json.loads(latest.read_text(encoding="utf-8")).get("digest")
+    except (OSError, ValueError):
+        pass
+    # 쓰기 모드는 실제로 한 일이 있으면 지문이 같아도 남긴다(무엇을 고쳤는지 추적용)
+    changed = digest != prev or bool(extra and (extra.get("auto") or extra.get("approved") or extra.get("errors")))
+    if changed:
+        _rotate(log_path)
+        with open(log_path, "a", encoding="utf-8") as f:
+            f.write(json.dumps({"at": summary["at"], "mode": mode, "summary": summary, **(extra or {})},
+                               ensure_ascii=False) + "\n")
+            for a in acts:
+                f.write(json.dumps({"at": summary["at"], "mode": mode, **a}, ensure_ascii=False) + "\n")
+    tmp = latest.with_suffix(".tmp")
+    tmp.write_text(json.dumps({**summary, "mode": mode, "digest": digest, "actions": acts}, ensure_ascii=False),
+                   encoding="utf-8")
+    os.replace(tmp, latest)   # 읽는 쪽이 반쯤 쓴 파일을 보지 않게 통째로 바꾼다
+    return changed
+
+
+def summarize(things, slots, events, acts, now) -> dict:
+    counts: dict[str, int] = {}
+    for a in acts:
+        counts[a["kind"]] = counts.get(a["kind"], 0) + 1
+    return {"at": now.isoformat(timespec="seconds"), "things": len(things), "slots": len(slots),
+            "events": len(events), "free": len(free_slots(slots, events, now)), "actions": len(acts),
+            "by_kind": counts, "approval": sum(a["needs_approval"] for a in acts), "forbid_weekday": sorted(_forbid)}
+
+
 def run_shadow(*, blocks_db, things_db, sync_db, log_path, days=14, use_cal=True, now=None) -> dict:
     from app.common import KST
     now = now or datetime.now(KST)
@@ -606,32 +642,8 @@ def run_shadow(*, blocks_db, things_db, sync_db, log_path, days=14, use_cal=True
     things, slots, events = collect(blocks_db=blocks_db, things_db=things_db, links=links, days=days,
                                     use_cal=use_cal, now=now)
     acts = diff(links, things, slots, events, now)
-    stamp = now.isoformat(timespec="seconds")
-    counts: dict[str, int] = {}
-    for a in acts:
-        counts[a["kind"]] = counts.get(a["kind"], 0) + 1
-    summary = {"at": stamp, "things": len(things), "slots": len(slots), "events": len(events),
-               "free": len(free_slots(slots, events, now)), "actions": len(acts), "by_kind": counts,
-               "approval": sum(a["needs_approval"] for a in acts), "forbid_weekday": sorted(_forbid)}
-    log_path = Path(log_path)
-    log_path.parent.mkdir(parents=True, exist_ok=True)
-    latest = log_path.with_name(log_path.stem + "_latest.json")   # 표시용(gtd_daily·sixblock.py 가 읽음)
-    digest = actions_digest(acts)
-    prev = None
-    try:
-        prev = json.loads(latest.read_text(encoding="utf-8")).get("digest")
-    except (OSError, ValueError):
-        pass
-    changed = digest != prev
-    if changed:
-        _rotate(log_path)
-        with open(log_path, "a", encoding="utf-8") as f:
-            f.write(json.dumps({"at": stamp, "mode": "shadow", "summary": summary}, ensure_ascii=False) + "\n")
-            for a in acts:
-                f.write(json.dumps({"at": stamp, "mode": "shadow", **a}, ensure_ascii=False) + "\n")
-    tmp = latest.with_suffix(".tmp")
-    tmp.write_text(json.dumps({**summary, "digest": digest, "actions": acts}, ensure_ascii=False), encoding="utf-8")
-    os.replace(tmp, latest)   # 읽는 쪽이 반쯤 쓴 파일을 보지 않게 통째로 바꾼다
+    summary = summarize(things, slots, events, acts, now)
+    changed = write_report(log_path, summary, acts, "shadow")
     return {**summary, "logged": changed, "log": str(log_path), "sample": acts[:5]}
 
 
@@ -680,7 +692,8 @@ def main(argv=None):
             return 3
         res = sync_apply.run_apply(blocks_db=a.blocks_db or config.DB_PATH, things_db=things_db,
                                    sync_db=a.sync_db, base_url=a.base_url, days=a.days, use_cal=not a.no_cal,
-                                   now=now, things_writer=sync_apply.FakeThings() if a.fake_things else None)
+                                   now=now, things_writer=sync_apply.FakeThings() if a.fake_things else None,
+                                   log_path=a.log)
     else:
         res = run_shadow(blocks_db=a.blocks_db or config.DB_PATH, things_db=things_db, sync_db=a.sync_db,
                          log_path=a.log, days=a.days, use_cal=not a.no_cal, now=now)

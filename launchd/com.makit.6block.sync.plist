@@ -3,18 +3,18 @@
 <plist version="1.0">
 <dict>
     <key>Label</key>
-    <string>com.makit.6block.sync-shadow</string>
+    <string>com.makit.6block.sync</string>
 
     <key>WorkingDirectory</key>
     <string>__PROJECT_DIR__</string>
 
-    <!-- 연동 엔진 그림자 모드: 쓰기 없이 '했을 행동'만 ~/6block-data/sync_shadow.log 에 남긴다 -->
+    <!-- 연동 엔진 쓰기 모드: 직접 고친 것은 자동 전파, 새 배치·쪼개기는 /sync 승인함에. 되돌리기는 --apply 를 --shadow 로 바꾸고 다시 읽힘 -->
     <key>ProgramArguments</key>
     <array>
-        <string>__PROJECT_DIR__/launchd/bin/6블록-연동그림자</string>
+        <string>__PROJECT_DIR__/launchd/bin/6블록-연동</string>
         <string>-m</string>
         <string>app.integrations.sync_engine</string>
-        <string>--shadow</string>
+        <string>--apply</string>
         <string>--once</string>
         <string>--quiet</string>
     </array>
@@ -26,10 +26,10 @@
     <true/>
 
     <key>StandardOutPath</key>
-    <string>__HOME__/6block-data/sync_shadow.out.log</string>
+    <string>__HOME__/6block-data/sync.out.log</string>
 
     <key>StandardErrorPath</key>
-    <string>__HOME__/6block-data/sync_shadow.err.log</string>
+    <string>__HOME__/6block-data/sync.err.log</string>
 
     <key>EnvironmentVariables</key>
     <dict>
@@ -39,6 +39,9 @@
         <string>ko_KR.UTF-8</string>
         <key>LC_ALL</key>
         <string>ko_KR.UTF-8</string>
+        <!-- 실제 쓰기 허락(없으면 --apply 가 거절하고 끝남) -->
+        <key>SIXBLOCK_SYNC_WRITE</key>
+        <string>1</string>
     </dict>
 </dict>
 </plist>

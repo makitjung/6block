@@ -167,6 +167,23 @@ def suggest_new_count() -> int:
 templates.env.globals["suggest_new_count"] = suggest_new_count
 
 
+def sync_new_count() -> int:
+    """연동 승인함(/sync)에서 아직 답하지 않은 칸 배치 제안 수(제안함 화면의 링크용). 없거나 실패면 0."""
+    import sqlite3
+    from app import config
+    path = config.DB_PATH.parent / "sync.db"
+    if not path.exists():
+        return 0
+    try:
+        with sqlite3.connect(path.resolve().as_uri() + "?mode=ro", uri=True, timeout=0.2) as conn:
+            return conn.execute("SELECT COUNT(*) FROM sync_pending WHERE status = 'new'").fetchone()[0]
+    except sqlite3.Error:
+        return 0
+
+
+templates.env.globals["sync_new_count"] = sync_new_count
+
+
 def today_str() -> str:
     return datetime.now(KST).strftime("%Y-%m-%d")
 

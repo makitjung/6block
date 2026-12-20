@@ -29,8 +29,8 @@ def sync_view(request: Request, msg: str = ""):
     finally:
         conn.close()
     return templates.TemplateResponse(request, "sync_pending.html", {
-        "new": new, "recent": recent, "msg": msg, "active": "sync",
-        "write_on": sync_apply.write_enabled(), "exec_kinds": sync_apply.APPROVAL_KINDS_EXEC})
+        "new": new, "recent": recent, "msg": msg,
+        "write_on": sync_apply.live_mode(config.DB_PATH.parent / "sync_shadow_latest.json") == "apply", "exec_kinds": sync_apply.APPROVAL_KINDS_EXEC})
 
 
 def _decide(pid: int, status: str) -> bool:

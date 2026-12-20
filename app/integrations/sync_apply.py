@@ -53,6 +53,18 @@ def write_enabled() -> bool:
     return os.environ.get(WRITE_ENV, "").strip() == "1"
 
 
+def live_mode(latest_path, now_ts: float | None = None, fresh_sec: int = 1200) -> str:
+    """서버 화면용: 5분 작업이 최근(20분 안)에 어떤 모드로 돌았나. 'apply'·'shadow'·'' (없거나 오래됨)."""
+    import time
+    try:
+        st = os.stat(latest_path)
+        if (now_ts or time.time()) - st.st_mtime > fresh_sec:
+            return ""
+        return json.loads(open(latest_path, encoding="utf-8").read()).get("mode", "shadow")
+    except (OSError, ValueError):
+        return ""
+
+
 def _now() -> str:
     return datetime.now().isoformat(timespec="seconds")
 
@@ -297,7 +309,7 @@ def _relink(ledger, info, things, slots, events, origin_default="sixblock"):
 
 
 def run_apply(*, blocks_db, things_db, sync_db, base_url, things_writer=None, days=14, use_cal=True,
-              now=None) -> dict:
+              now=None, log_path=None) -> dict:
     """자동 행동은 반영하고, 승인 행동은 대기열에, 승인된 것은 반영한다."""
     from app.common import KST
     if not write_enabled():
@@ -315,6 +327,7 @@ def run_apply(*, blocks_db, things_db, sync_db, base_url, things_writer=None, da
 
     links, things, slots, events = reread()
     acts = se.diff(links, things, slots, events, now)
+    summary = se.summarize(things, slots, events, acts, now)
     by_key = {(l["things_uuid"] or l["gcal_event_id"]): l for l in links}
     touched = []
     for a in acts:
@@ -369,5 +382,7 @@ def run_apply(*, blocks_db, things_db, sync_db, base_url, things_writer=None, da
                    (status, result, _now(), r["id"]))
         pc.commit()
     pc.close()
+    if log_path:
+        se.write_report(log_path, summary, acts, "apply", report)
     return report
 

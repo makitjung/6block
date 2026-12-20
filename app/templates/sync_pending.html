@@ -1,15 +1,15 @@
 {% extends "base.html" %}
-{% set active = 'sync' %}
+{% set active = 'suggest' %}
 {% block title %}연동 승인함 | 6block{% endblock %}
 {% block content %}
 <section class="hero">
     <div class="hero-date">
         <div class="hero-date-main">연동 승인함</div>
-        <div class="hero-date-sub mono">Things·캘린더에서 온 일을 6블록 칸에 놓자는 제안 · 승인하면 다음 회차(5분 안)에 반영</div>
+        <div class="hero-date-sub mono"><a href="/suggest">← 제안함</a> · Things·캘린더에서 온 일을 6블록 칸에 놓자는 제안 · 승인하면 다음 회차(5분 안)에 반영</div>
     </div>
 </section>
 {% if msg %}<p class="card" role="status">{{ msg }}</p>{% endif %}
-{% if not write_on %}<p class="card sy-off">연동 쓰기가 꺼져 있습니다(그림자 모드). 승인해 두면 쓰기를 켠 뒤 반영됩니다.</p>{% endif %}
+{% if not write_on %}<p class="card sy-off">연동 쓰기가 지금 돌고 있지 않습니다(그림자 모드이거나 20분 넘게 안 돎). 승인해 두면 쓰기가 돌 때 반영됩니다.</p>{% endif %}
 
 <section class="card">
     <h2 class="card-title">기다리는 제안 <span class="card-sub">{{ new|length }}건</span></h2>
