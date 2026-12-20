@@ -61,7 +61,13 @@ def test_things_date_bits():
 def test_allowed_slots_follow_rules():
     fri = {s["label"] + "/" + str(s["pos"]): se.allowed(s) for s in day("2026-12-18")}
     assert fri["B1/2"] and not fri["B1/1"] and not fri["B1/3"]
-    assert not any(fri[f"{b}/{p}"] for b in ("B2", "B3", "B4") for p in range(1, 5))
+    assert all(fri[f"{b}/{p}"] for b in ("B2", "B3", "B4") for p in range(1, 5))   # 2026-12-20 부터 후순위 허용
+    se._work_ok = False                                            # '업무' 캘린더를 못 읽은 회차엔 막는다
+    try:
+        assert not any(se.allowed(s) for s in day("2026-12-18") if s["label"] in ("B2", "B3", "B4"))
+        assert all(se.allowed(s) for s in day("2026-12-19"))       # 주말은 상관없음
+    finally:
+        se._work_ok = True
     assert not any(fri[f"B5/{p}"] for p in range(1, 5))        # 평일 B5 는 공부 전용(2026-12-18)
     assert all(fri[f"B6/{p}"] for p in range(1, 5))
     sat = [se.allowed(s) for s in day("2026-12-19")]
@@ -75,7 +81,12 @@ def test_free_slots_skip_past_filled_and_appointments():
     assert "2026-12-18/B1/2" not in keys            # 08:00 시작 칸은 이미 지남
     assert "2026-12-18/B5/1" not in keys            # 적힌 칸
     assert "2026-12-18/B6/1" not in keys and "2026-12-18/B6/2" not in keys   # 약속과 겹침
-    assert keys == ["2026-12-18/B6/3", "2026-12-18/B6/4"]
+    # 같은 날 안에서 평일 B2~B4 는 B6 뒤 후보
+    assert keys[:2] == ["2026-12-18/B6/3", "2026-12-18/B6/4"]
+    assert {k.split("/")[1] for k in keys[2:]} == {"B2", "B3", "B4"}
+    work = [{"date": "2026-12-18", "all_day": False, "start": "09:00", "end": "18:00", "title": "회의", "cal": "업무"}]
+    keys = [se.slot_key(s) for s in se.free_slots(slots, ev + work, datetime(2026, 12, 18, 8, 30, tzinfo=KST))]
+    assert keys == ["2026-12-18/B6/3", "2026-12-18/B6/4"]   # 업무 일정과 겹치는 근무 블록은 빠진다
 
 
 # ---------------------------------------------------------------- 배치 제안
@@ -98,24 +109,32 @@ def test_big_task_spread_over_days_and_no_checklist_split():
 
 def test_forbidden_weekday_blocks_from_setting():
     fri = day("2026-12-18")
-    se.set_forbidden(["B5"])        # B2~B4 는 늘 금지에 붙는다
-    assert {s["label"] for s in fri if se.allowed(s)} == {"B1", "B6"}
-    se.set_forbidden(["B6"])        # 설정으로 B5 를 풀고 B6 를 막을 수 있다
-    assert {s["label"] for s in fri if se.allowed(s)} == {"B1", "B5"}
-    se.set_forbidden([])            # 빈 값 → 기본값
-    assert se._forbid == {"B2", "B3", "B4", "B5"}
+    se.set_forbidden(["B3"])        # 설정으로 근무 블록을 더 막을 수 있다. B5(공부)는 늘 붙는다
+    assert {s["label"] for s in fri if se.allowed(s)} == {"B1", "B2", "B4", "B6"}
+    se.set_forbidden([])            # 빈 값 → 기본값(B5 만)
+    assert se._forbid == {"B5"}
+    assert {s["label"] for s in fri if se.allowed(s)} == {"B1", "B2", "B3", "B4", "B6"}
 
 
-def test_btag_pins_block_and_weekday_work_block_forbidden():
+def test_btag_pins_block_and_weekday_forbidden_block():
     slots = day("2026-12-19")
     acts = se.diff([], {"T1": task(btag="B3")}, slots, [], NOW)   # 토요일 B3 는 허용
     assert {p["slot"].split("/")[1] for p in acts[0]["detail"]["slots"]} == {"B3"}
-    # 평일 날짜의 B3 태그: 평일 B3 은 못 쓰고, 찾는 기간 안 주말 B3 으로 간다
+    # 평일 B3 태그는 이제 그날 B3 에 놓인다(2026-12-20)
     acts = se.diff([], {"T1": task(d="2026-12-18", btag="B3")}, day("2026-12-18") + day("2026-12-19"), [], NOW)
-    assert acts[0]["detail"]["slots"][0]["slot"] == "2026-12-19/B3/1"
-    # 주말 칸도 없으면 forbidden
-    acts = se.diff([], {"T1": task(d="2026-12-18", btag="B3")}, day("2026-12-18"), [], NOW)
+    assert acts[0]["detail"]["slots"][0]["slot"] == "2026-12-18/B3/1"
+    # 평일 B5 태그: 평일 B5 는 못 쓰고 주말 B5 로, 주말 칸도 없으면 forbidden
+    acts = se.diff([], {"T1": task(d="2026-12-18", btag="B5")}, day("2026-12-18") + day("2026-12-19"), [], NOW)
+    assert acts[0]["detail"]["slots"][0]["slot"] == "2026-12-19/B5/1"
+    acts = se.diff([], {"T1": task(d="2026-12-18", btag="B5")}, day("2026-12-18"), [], NOW)
     assert kinds(acts) == ["forbidden"]
+
+
+def test_confirmed_tag_skips_approval():
+    t = task(d="2026-12-18")
+    t["confirmed"] = True
+    acts = se.diff([], {"T1": t}, day("2026-12-18"), [], NOW)
+    assert kinds(acts) == ["place_task"] and not acts[0]["needs_approval"]
 
 
 def test_two_tasks_do_not_take_same_slot():

@@ -10,9 +10,12 @@
 4. 같은 항목에 10분 안에 행동이 3번 넘게 생기면 차단(blocked)하고 사람에게 넘긴다.
    세는 일(Ledger.note_action)은 실제로 쓰는 2단계 실행기가 행동을 반영할 때마다 부른다. 그림자 모드는
    반영하지 않아 같은 행동이 매번 다시 나오므로 세지 않는다. diff 는 차단 표시만 존중한다.
-5. 배치는 지침의 허용 칸만 쓴다. 평일은 B1 둘째 칸과 B6(B5 는 2026-12-18 부터 공부 전용),
+5. 배치는 지침의 허용 칸만 쓴다. 평일은 B1 둘째 칸·B6, 그다음 순위로 B2~B4(2026-12-20 매킷: 회사 일이
+   없으면 가능 → 구글 '업무' 캘린더 시간 일정과 겹치는 칸은 빼고, 같은 날 B1·B6 이 찬 뒤에만 쓴다.
+   '업무' 캘린더를 못 읽은 회차는 평일 B2~B4 를 쓰지 않는다). B5 는 공부 전용이라 평일엔 늘 금지.
    주말은 B1~B6, 비어 있는 칸만, 지나간 칸과 캘린더 시간 약속에 겹치는 칸은 뺀다.
-   평일 금지 블록(기본 B2~B5)은 6블록 설정 app_settings 의 sync_forbid_weekday(JSON 목록)로 바꿀 수 있다.
+   평일 금지 블록(기본 B5)은 6블록 설정 app_settings 의 sync_forbid_weekday(JSON 목록)로 늘릴 수 있다.
+8. Things 에 '확정' 태그가 붙은 할 일(상담에서 매킷이 정한 일)은 배치에 승인을 받지 않는다(sync_consult.py).
 6. 쪼개기는 30m·1h·2h 태그로만 한다(체크리스트는 책 목록처럼 작업 조각이 아닌 경우가 있어 쓰지 않는다).
 7. 완료 맞추기는 기존 things_sync.py 하나가 맡는다(이중 처리 방지). 이 엔진은 완료를 다루지 않는다.
 
@@ -43,7 +46,11 @@ THINGS_GLOB = ("~/Library/Group Containers/JLMPQHK86H.com.culturedcode.ThingsMac
                "ThingsData-*/Things Database.thingsdatabase/main.sqlite")
 
 CORE = ("B1", "B2", "B3", "B4", "B5", "B6")
-FORBID_WEEKDAY_DEFAULT = ("B2", "B3", "B4", "B5")   # 평일 배치 금지: 근무 B2~B4 + 공부 B5(2026-12-18 매킷)
+FORBID_WEEKDAY_DEFAULT = ("B5",)   # 평일 배치 금지: 공부 B5(2026-12-18). B2~B4 는 2026-12-20 부터 후순위 허용
+WORK_HOURS = ("B2", "B3", "B4")    # 평일 근무 시간대 블록: '업무' 캘린더와 겹치면 빼고, 같은 날 마지막 순위
+WORK_CAL_DEFAULT = "89fa84449b2f3a8758f44a70a7407a35bc8059a5888c7728586bf0c42d8e0bdb@group.calendar.google.com"
+CONFIRM_TAG = "확정"               # 상담에서 정한 일: 배치 승인 생략
+_work_ok = True                    # 이번 회차에 '업무' 캘린더를 읽었나(못 읽으면 평일 B2~B4 를 쓰지 않는다)
 FORBID_KEY = "sync_forbid_weekday"                  # app_settings 에 JSON 목록으로 두면 이 값을 쓴다
 _forbid = set(FORBID_WEEKDAY_DEFAULT)
 DUR_TAGS = {"30m": 1, "1h": 2, "2h": 4}   # Things 태그 → 30분 칸 수
@@ -106,10 +113,10 @@ def _min(hhmm: str) -> int:
 
 
 def set_forbidden(labels) -> set[str]:
-    """평일 금지 블록을 바꾼다. 비었거나 잘못된 값이면 기본값. B2~B4(근무)는 늘 포함한다."""
+    """평일 금지 블록을 바꾼다. 비었거나 잘못된 값이면 기본값. B5(공부)는 늘 포함한다."""
     global _forbid
     got = {x for x in (labels or []) if x in CORE}
-    _forbid = (got or set(FORBID_WEEKDAY_DEFAULT)) | {"B2", "B3", "B4"}
+    _forbid = (got or set(FORBID_WEEKDAY_DEFAULT)) | {"B5"}
     return _forbid
 
 
@@ -167,6 +174,7 @@ def read_things(db_path, start: date, end: date, extra_uuids=()) -> dict[str, di
             "slots_needed": dur,               # 0 이면 태그 없음 → 1칸
             "inbox": r["start"] == 0,          # Inbox 할 일. 날짜를 넣으면 Inbox 를 벗어나 Todoist 에서 지워진다
             "done": r["status"] == 3, "gone": bool(r["trashed"]) or r["status"] == 2,
+            "confirmed": CONFIRM_TAG in tg,
         }
     return out
 
@@ -250,15 +258,42 @@ def read_events(start: date, end: date) -> list[dict]:
     return out
 
 
+def read_work_events(start: date, end: date) -> list[dict]:
+    """구글 '업무' 캘린더의 시간 일정(서비스계정 읽기). 못 읽으면 _work_ok=False 로 두고 빈 목록."""
+    global _work_ok
+    from app.integrations import gcal_write
+    cid = os.environ.get("SYNC_WORK_CALENDAR_ID", "").strip() or WORK_CAL_DEFAULT
+    try:
+        items = gcal_write._svc().events().list(
+            calendarId=cid, timeMin=f"{start.isoformat()}T00:00:00+09:00",
+            timeMax=f"{(end + timedelta(days=1)).isoformat()}T00:00:00+09:00",
+            singleEvents=True, orderBy="startTime", maxResults=500).execute().get("items", [])
+    except Exception:
+        _work_ok = False
+        return []
+    _work_ok = True
+    out = []
+    for e in items:
+        a, b = e.get("start", {}).get("dateTime"), e.get("end", {}).get("dateTime")
+        if not a or not b:
+            continue        # 종일 일정(기한 표시 등)은 시간을 막지 않는다
+        out.append({"date": a[:10], "title": e.get("summary", ""), "all_day": False, "start": a[11:16],
+                    "end": b[11:16] if b[:10] == a[:10] else "23:59", "cal": "업무", "uid": ""})
+    return out
+
+
 # ---------------------------------------------------------------- 허용 칸·배치
 def allowed(s: dict) -> bool:
-    """지침의 허용 칸인가. 평일은 금지 블록(기본 B2~B5)을 빼고 B1 은 둘째 칸만, 주말 B1~B6."""
+    """지침의 허용 칸인가. 평일은 금지 블록(기본 B5)을 빼고 B1 은 둘째 칸만, B2~B4 는 '업무' 캘린더를
+    읽은 회차에만(겹치는 칸은 free_slots 가 뺀다), 주말 B1~B6."""
     weekend = date.fromisoformat(s["date"]).weekday() >= 5
     if s["label"] not in CORE:
         return False
     if weekend:
         return True
     if s["label"] in _forbid:
+        return False
+    if s["label"] in WORK_HOURS and not _work_ok:
         return False
     if s["label"] == "B1":
         return s["pos"] == 2
@@ -289,8 +324,13 @@ def free_slots(slots: list[dict], events: list[dict], now: datetime) -> list[dic
         if any(a < be and bs < b for bs, be in busy.get(s["date"], [])):
             continue
         out.append(s)
-    out.sort(key=lambda s: (s["date"], s["start"]))
+    # 같은 날 안에서 평일 근무 블록(B2~B4)은 맨 뒤 후보
+    out.sort(key=lambda s: (s["date"], _late(s), s["start"]))
     return out
+
+
+def _late(s: dict) -> int:
+    return int(s["label"] in WORK_HOURS and date.fromisoformat(s["date"]).weekday() < 5)
 
 
 def pieces_of(task: dict) -> list[str]:
@@ -546,8 +586,9 @@ def diff(links: list[dict], things: dict[str, dict], slots: list[dict], events: 
         plan = plan_placement(t, free, first_day, taken)
         if plan:
             taken.update(p["slot"] for p in plan)
-            acts.append(_act("place_task", uuid, t["title"], approval=True,
-                             reason=f"{len(plan)}칸 필요(태그 {t['slots_needed'] or '없음→1칸'})",
+            acts.append(_act("place_task", uuid, t["title"], approval=not t.get("confirmed"),
+                             reason=f"{len(plan)}칸 필요(태그 {t['slots_needed'] or '없음→1칸'})"
+                                    + (" · 상담 확정이라 바로 넣음" if t.get("confirmed") else ""),
                              date=t["date"], slots=plan))
         elif t["btag"] in _forbid:
             # 평일 금지 블록은 허용 칸에서 빠지므로, 찾는 기간 안 주말의 같은 블록에도 자리가 없으면 여기로 온다
@@ -588,7 +629,8 @@ def collect(*, blocks_db, things_db, links, days=14, use_cal=True, now):
     read_forbidden(blocks_db)
     things = read_things(things_db, start, end, [l["things_uuid"] for l in links])
     slots = read_slots(blocks_db, start, end + timedelta(days=SEARCH_DAYS))
-    events = read_events(start, end + timedelta(days=SEARCH_DAYS)) if use_cal else []
+    events = (read_events(start, end + timedelta(days=SEARCH_DAYS))
+              + read_work_events(start, end + timedelta(days=SEARCH_DAYS))) if use_cal else []
     return things, slots, events
 
 
