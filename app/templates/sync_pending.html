@@ -16,7 +16,8 @@
     {% for p in new %}
     <div class="sy-item">
         <div class="sy-title">{{ p.title }}</div>
-        <div class="sy-meta">{{ p.kind }} · {{ p.reason }}</div>
+        {% set kind_ko = {'place_task': '칸 배치', 'cal_todo': '캘린더 할 일', 'cal_conflict': '캘린더와 겹침', 'unplaceable': '놓을 칸 없음', 'forbidden': '금지 칸'} %}
+        <div class="sy-meta">{{ kind_ko.get(p.kind, p.kind) }} · {{ p.reason }}</div>
         {% for s in p.slots %}<div class="sy-slot mono">{{ s.slot }} {{ s.start }}–{{ s.end }} · {{ s.text }}</div>{% endfor %}
         <div class="sy-actions">
             <form method="post" action="/sync/approve/{{ p.id }}"><button type="submit" class="primary-btn">{{ '승인' if p.kind in exec_kinds else '확인함' }}</button></form>
