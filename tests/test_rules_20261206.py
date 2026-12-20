@@ -93,3 +93,12 @@ def test_클로징과_일요일_점검이_빈_칸에만_들어간다(monkeypatch
         assert texts(c, wkd, "B6")[-1] == auto_rules.NIGHT
         out = build_events(c, wkd)
     assert "B4" not in out                                   # 클로징만 있는 블록은 계획 캘린더에 안 올린다
+
+
+def test_일요일_B2는_시험일_당일까지_전기_자리를_비우고_다음날부터_독서():
+    # 2027-05-26 은 전기기사 필기 2회 마지막 날(임시 EXAM_END)
+    assert auto_rules.EXAM_END == "2027-05-26"
+    assert auto_rules.sun_b2_plan("2027-05-23") == ["주간 점검", "주간 점검"]
+    assert auto_rules.sun_b2_plan("2027-05-26") == ["주간 점검", "주간 점검"]
+    assert auto_rules.sun_b2_plan("2027-05-27") == ["주간 점검", "주간 점검", "독서", "독서"]
+    assert auto_rules.sun_b2_plan("2027-02-28") == ["주간 점검", "주간 점검"]   # 1회 기준일이던 날도 이제 전기 구간

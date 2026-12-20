@@ -30,7 +30,12 @@ OLD_NIGHT = {"하루 점검·내일 계획·하루평가"}   # 예전에 손으�
 # 일요일 B2: 앞 2포모는 주간 점검. 시험(EXAM_END)까지 뒤 2포모는 전기기사, 그 뒤로는 독서
 SUN_REVIEW = "주간 점검"
 SUN_READ = "독서"
-EXAM_END = "2027-02-28"
+EXAM_END = "2027-05-26"   # 2027 전기기사 필기 2회 기준(임시, 4/12~15 접수 때 실제 응시일로 고친다). 되돌림: 2027-02-28
+
+def sun_b2_plan(day):
+    """일요일 B2에 넣을 줄: 앞 2포모 주간 점검, 시험일(EXAM_END) 다음 날부터 뒤 2포모 독서."""
+    return [SUN_REVIEW, SUN_REVIEW] + ([] if day <= EXAM_END else [SUN_READ, SUN_READ])
+
 
 _DDL = """
 CREATE TABLE IF NOT EXISTS auto_applied (
@@ -210,7 +215,7 @@ def run(days: int = WINDOW) -> list[str]:
             if not slots:
                 continue
             if wd == 6 and b["block_label"] == "B2":
-                plan = [SUN_REVIEW, SUN_REVIEW] + ([] if b["date"] <= EXAM_END else [SUN_READ, SUN_READ])
+                plan = sun_b2_plan(b["date"])
                 for s_row, text in zip(slots, plan):
                     if not (s_row["do_text"] or "").strip():
                         _fill(s_row["id"], text); changed.add(b["date"])
