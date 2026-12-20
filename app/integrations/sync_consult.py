@@ -127,7 +127,7 @@ def table(plan: dict) -> str:
 
 # ---------------------------------------------------------------- Things 쓰기(AppleScript)
 MAKE = '''on run argv
-set {kind, nm, nt, tg, w, dl, pid} to argv
+set {what, nm, nt, tg, w, dl, pid} to argv
 tell application "Things3"
   if tg is not "" then
     set AppleScript's text item delimiters to ","
@@ -137,7 +137,7 @@ tell application "Things3"
       if not (exists tag (x as text)) then make new tag with properties {name:(x as text)}
     end repeat
   end if
-  if kind is "project" then
+  if what is "project" then
     set obj to make new project with properties {name:nm, notes:nt}
   else if pid is not "" then
     -- 'at end of project' 는 Things 3.25 가 무시해 Inbox 로 간다. 만들 때 project 속성으로 바로 넣는다
