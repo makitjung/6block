@@ -4,7 +4,7 @@ GTD 탭에서 한 것과 같고, 처리 내역에는 '대화'(source=chat)로 �
 
   gtd_cli.py list [회차|제안|inbox|프로젝트|수시|all] [--json] [--force]   묶음별 후보(기본 회차)
   gtd_cli.py show <id> [--json]                                           한 건 자세히(메모·제안 근거·최근 처리)
-  gtd_cli.py act <id> <처리> [--title T] [--date YYYY-MM-DD] [--to 곳] [--target 할일id] [--summary "요약"] [--json]
+  gtd_cli.py act <id> <처리> [--title T] [--date YYYY-MM-DD] [--to 곳] [--target 할일id] [--summary "요약"] [--group 묶음] [--json]
   gtd_cli.py undo <처리번호> [--json]                                      오늘 처리한 것 되돌리기
   gtd_cli.py today [--json]                                               오늘 처리 내역(되돌리기 번호 포함)
   gtd_cli.py summary [--json]                                             오늘 회차 남은 수·새 제안 수(가벼움)
@@ -32,7 +32,7 @@ NAME = {"daily": "회차", "suggest": "제안", "inbox": "Inbox", "projects": "�
 ACTIONS = {"완료": "complete", "다음행동": "next_action", "추가": "add_next", "날짜": "set_when",
            "언젠가": "someday", "이동": "move", "삭제": "trash", "넘김": "skip", "했음": "recurring_done",
            "수락": "accept", "거절": "reject"}
-OPTS = ("--title", "--date", "--to", "--target", "--summary", "--rule")
+OPTS = ("--title", "--date", "--to", "--target", "--summary", "--rule", "--group")
 
 
 class CliError(Exception):
@@ -85,10 +85,7 @@ def candidates(force=False):
 
 def _line(c, g):
     bits = [c["id"], c["title"] or "(제목 없음)"]
-    if g == "daily":
-        bits.append(c.get("where") or "")
-        bits.append("해결 · " + c.get("done_label", "") if c.get("state") == "done" else "남음")
-    elif g == "projects":
+    if g == "projects":
         n = c.get("open_n", 0)
         bits.append(f"남은 할 일 {n}" if n else "다음 행동 없음")
     elif g == "recurring":
@@ -118,13 +115,12 @@ def cmd_list(pos, opt):
 def render(d, groups):
     """후보 응답 하나를 묶음별 사람이 읽는 줄로(한 번 읽은 것을 여러 묶음에 쓴다)."""
     lines = []
+    dl = d.get("done_list") or []
+    done = {r["things_id"] for r in dl if r["action"] != "add_next"}   # 오늘 처리한 것은 남은 목록에서 뺀다(탭과 같게)
     for g in groups:
-        items = d.get(g, [])
-        head = f"[{NAME[g]}] {len(items)}건"
-        if g == "daily":
-            left = sum(1 for c in items if c.get("state") != "done")
-            head = f"[회차] 남은 {left} / {len(items)}건"
-        lines.append(head)
+        items = [c for c in d.get(g, []) if c["id"] not in done]
+        n_done = sum(1 for r in dl if r.get("grp") == g)
+        lines.append(f"[{NAME[g]}] 남은 {len(items)}건" + (f" · 오늘 처리 {n_done}건" if n_done else ""))
         for c in items:
             lines.append(_line(c, g))
             if g == "projects":
@@ -149,25 +145,31 @@ def cmd_show(pos, opt):
     return "\n".join(lines)
 
 
-def _rule_of(tid):
-    """처리 기록의 '규칙'(어느 묶음에서 했나)을 후보에서 찾는다. 못 찾으면 chat."""
+def _place_of(tid, group=""):
+    """처리 기록의 (규칙, 묶음)을 후보에서 찾는다(회차 → 제안 → … 순, --group 을 주면 그 묶음 먼저). 못 찾으면 (chat, "")."""
     try:
         d = candidates()
     except CliError:
-        return "chat"
-    for g in ORDER:
+        return "chat", ""
+    first = GROUPS.get(group.lower(), "") if group else ""
+    for g in ([first] if first in ORDER else []) + list(ORDER):
         for c in d.get(g, []):
             if c["id"] == tid:
-                return c.get("rule") or {"projects": "project", "recurring": "recurring"}.get(g, g)
-    return "chat"
+                return c.get("rule") or {"projects": "project", "recurring": "recurring"}.get(g, g), g
+            if g == "projects" and any(t["id"] == tid for t in c.get("open_todos", [])):
+                return "project", f"projects/{c['id']}"
+    return "chat", ""
 
 
 def cmd_act(pos, opt):
     if len(pos) < 2:
         raise CliError("act <id> <처리> [옵션]")
     tid, action = pos[0], ACTIONS.get(pos[1], pos[1])
-    body = {"id": tid, "action": action, "source": "chat",
-            "summary": opt.get("summary") or "", "rule": opt.get("rule") or _rule_of(tid)}
+    rule, grp = _place_of(tid, str(opt.get("group") or ""))
+    if action == "add_next" and grp == "projects":
+        grp = f"projects/{tid}"
+    body = {"id": tid, "action": action, "source": "chat", "grp": grp,
+            "summary": opt.get("summary") or "", "rule": opt.get("rule") or rule}
     for k in ("title", "date", "to", "target"):
         if k in opt:
             body[k] = opt[k]

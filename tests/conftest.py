@@ -95,7 +95,6 @@ REAL = {
     "gcal_write.service_account_email": gcal_write.service_account_email,
     "settings._env_file_path": _REAL_ENV_FILE_PATH,
     "gtd.candidates": gtd.candidates,
-    "gtd.daily_items": gtd.daily_items,
     "gtd.snapshot": gtd.snapshot,
     "gtd.things_cmd": gtd.things_cmd,
     "gtd.reopen": gtd.reopen,
@@ -124,7 +123,6 @@ def _gtd_off(*a, **k):
 
 gtd.candidates = lambda force=False: {"groups": {"inbox": [], "stalled": [], "stale": []},
                                        "source": "test", "at": "00:00"}
-gtd.daily_items = lambda day: []
 gtd.snapshot = lambda tid: None
 gtd.things_cmd = _gtd_off
 gtd.reopen = _gtd_off

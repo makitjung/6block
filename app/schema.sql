@@ -379,7 +379,8 @@ CREATE TABLE IF NOT EXISTS gtd_action (
     rule TEXT,                           -- 후보 규칙 inbox · stalled · stale · today
     undo_json TEXT,
     undone_at TEXT,
-    source TEXT NOT NULL DEFAULT 'tab'   -- 처리한 곳 tab(GTD 탭) · chat(대화의 GTD CLI)
+    source TEXT NOT NULL DEFAULT 'tab',  -- 처리한 곳 tab(GTD 탭) · chat(대화의 GTD CLI)
+    grp TEXT                             -- 처리한 묶음 daily·suggest·inbox·projects·recurring, 프로젝트 안 할 일은 projects/<프로젝트id>
 );
 
 CREATE INDEX IF NOT EXISTS idx_gtd_action_day ON gtd_action(day);

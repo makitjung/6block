@@ -1,6 +1,7 @@
 # GTD 검토 탭: Things 후보와 6블록 제안을 카드로 보고, 한 건씩 Claude 와 상담해 단추로 처리하고, 처리 내역·주별 통계를 본다
 import json
 import os
+import re
 import threading
 import time
 from datetime import date, datetime, timedelta
@@ -161,18 +162,15 @@ def _badge_mark(tid: str, done: bool):
 
 
 def _daily_cards(groups: dict, done: dict, today: str) -> list[dict]:
-    """회차 = 정기 회차(8:30·13:30) 항목 + Things Today 목록. 도서 반납 할 일은 빼고 겹치면 한 번."""
-    open_ids = {x["id"] for g in groups.values() for x in g}
+    """회차 = Things 오늘(Today) 목록. 도서 반납 할 일은 뺀다(2026-12-20 매킷: 정기 회차 뽑기 항목은 넣지 않음).
+    오늘 처리한 것은 여기서 빼고, 화면이 done_list 로 맨 아래에 흐리게 다시 보인다."""
     lib = _library_ids()
     out, seen = [], set()
-    for x in gtd.daily_items(today) + groups.get("today", []):
-        if x["id"] in seen or _is_library(x, lib):
+    for x in groups.get("today", []):
+        if x["id"] in seen or x["id"] in done or _is_library(x, lib):
             continue
         seen.add(x["id"])
-        # 처리했거나(이 탭 또는 Things 에서) 후보에서 빠졌으면 '해결'로 흐리게 둔다
-        state = ("done" if x["id"] in done or x["id"] not in open_ids else "open")
-        out.append(_card(x, slot=x.get("slot"), state=state,
-                         done_label=KIND_LABEL.get(done.get(x["id"]), "Things 에서 처리")))
+        out.append(_card(x, state="open"))
     return out
 
 
@@ -227,7 +225,10 @@ def gtd_candidates(force: int = 0):
     sug = _sug_cards()
     counts = {"inbox": len(groups.get("inbox", [])), "projects": len(projects),
               "recurring": len(recurring), "suggest": len(sug)}
-    return {"ok": True, "source": data["source"], "at": data["at"], "daily": daily,
+    with get_conn() as conn:
+        done_list = [_action_row(r) for r in conn.execute(
+            "SELECT * FROM gtd_action WHERE day = ? AND undone_at IS NULL ORDER BY id", (today,))]
+    return {"ok": True, "source": data["source"], "at": data["at"], "daily": daily, "done_list": done_list,
             "suggest": sug, "inbox": pick("inbox"), "projects": projects, "recurring": recurring,
             "counts": counts, "done_today": len(done)}
 
@@ -257,11 +258,22 @@ def _chat_rows(conn, tid: str) -> list[dict]:
     return rows
 
 
+GRP_RE = re.compile(r"^((daily|suggest|inbox|projects|recurring)|projects/[A-Za-z0-9]{10,40})$")
+_RULE_GRP = {"suggest": "suggest", "recurring": "recurring", "project": "projects", "today": "daily",
+             "inbox": "inbox", "stalled": "projects", "stale": "inbox"}
+
+
+def _grp_of(r) -> str:
+    """처리한 묶음. 예전 기록(grp 없음)은 규칙으로 짐작한다."""
+    g = r["grp"] if "grp" in r.keys() else None
+    return g or _RULE_GRP.get(r["rule"] or "", "inbox")
+
+
 def _action_row(r) -> dict:
     return {"id": r["id"], "ts": r["ts"], "day": r["day"], "things_id": r["things_id"],
             "title": r["title"], "action": r["action"], "kind": KIND_LABEL.get(r["action"], r["action"]),
             "detail": r["detail"] or "", "summary": r["summary"] or "", "undone": bool(r["undone_at"]),
-            "source": r["source"] if "source" in r.keys() else "tab",
+            "source": r["source"] if "source" in r.keys() else "tab", "grp": _grp_of(r),
             "undoable": not r["undone_at"] and r["day"] == _today()}
 
 
@@ -423,8 +435,12 @@ def _apply(rec: dict, tid: str, snap: dict) -> tuple[str, dict]:
     if a in ("next_action", "move"):
         _check_place(rec.get("to", ""))
     if a == "complete":
+        if snap.get("kind") == "project":
+            # Things 는 프로젝트를 완료하면 남은 할 일도 함께 완료한다. 되돌릴 때 같이 다시 열려고 적어 둔다
+            undo["reopen_ids"] = [t["id"] for t in snap.get("open_todos") or [] if gtd.valid_id(t.get("id", ""))]
         gtd.things_cmd("complete", tid)
-        return "완료 처리", undo
+        n = len(undo.get("reopen_ids", []))
+        return ("완료 처리" + (f"(남은 할 일 {n}건도 완료)" if n else "")), undo
     if a == "next_action":
         gtd.things_cmd("rename", tid, rec["title"])
         try:
@@ -510,7 +526,7 @@ def _revert_main(a: str, tid: str, undo: dict):
     done = []
     try:
         if a == "complete":
-            gtd.reopen(tid)
+            gtd.reopen(tid, undo.get("reopen_ids") or [])
             return
         if a == "add_next":
             if not undo.get("new_id"):
@@ -534,13 +550,13 @@ def _revert_main(a: str, tid: str, undo: dict):
         raise GtdError(f"{ex}" + (f" ({'·'.join(done)}은 되돌렸습니다)" if done else "")) from None
 
 
-def _record(conn, tid, snap, rec, detail, summary, rule, undo, source="tab"):
+def _record(conn, tid, snap, rec, detail, summary, rule, undo, source="tab", grp=""):
     now = gtd.now_kst()
     cur = conn.execute(
-        "INSERT INTO gtd_action (ts, day, things_id, title, action, detail, summary, rule, undo_json, source) "
-        "VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+        "INSERT INTO gtd_action (ts, day, things_id, title, action, detail, summary, rule, undo_json, source, grp) "
+        "VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
         (now.isoformat(timespec="seconds"), now.date().isoformat(), tid, snap["name"],
-         rec["action"], detail, summary, rule, json.dumps(undo, ensure_ascii=False), source))
+         rec["action"], detail, summary, rule, json.dumps(undo, ensure_ascii=False), source, grp or None))
     return conn.execute("SELECT * FROM gtd_action WHERE id = ?", (cur.lastrowid,)).fetchone()
 
 
@@ -557,16 +573,21 @@ async def gtd_act(request: Request):
     from starlette.concurrency import run_in_threadpool
     summary = " ".join(str(body.get("summary") or "").split())[:300]
     source = "chat" if body.get("source") == "chat" else "tab"   # 대화의 GTD CLI 는 chat
+    grp = str(body.get("grp") or "")
+    if not GRP_RE.match(grp):
+        grp = ""
     if sid is not None:
         return await run_in_threadpool(_act_suggest, sid, rec, summary, source)
     parent = ""
     if rec.get("target"):
         # 프로젝트 상담에서 고른 남은 할 일 하나에 한다. 소속 확인은 쓰기 잠금 안에서(Codex 검토 2)
         parent, tid = tid, rec.pop("target")
-    return await run_in_threadpool(_act_sync, tid, rec, str(body.get("rule") or "")[:20], summary, parent, source)
+        grp = f"projects/{parent}"
+    return await run_in_threadpool(_act_sync, tid, rec, str(body.get("rule") or "")[:20], summary, parent,
+                                   source, grp)
 
 
-def _act_sync(tid: str, rec: dict, rule: str, summary: str, parent: str = "", source: str = "tab"):
+def _act_sync(tid: str, rec: dict, rule: str, summary: str, parent: str = "", source: str = "tab", grp: str = ""):
     with _WRITE_LOCK:
         if parent:
             try:
@@ -577,8 +598,10 @@ def _act_sync(tid: str, rec: dict, rule: str, summary: str, parent: str = "", so
                 return _err("그 프로젝트의 남은 할 일이 아닙니다(이미 처리했을 수 있습니다).", 409)
         try:
             snap = gtd.snapshot(tid)
-            if not snap or snap.get("list") == "Trash":
+            if not snap:
                 return _err("Things 에서 이 할 일을 찾지 못했습니다(이미 처리했을 수 있습니다).", 404)
+            if snap.get("list") == "Trash":
+                return _err("이미 삭제된(Things 휴지통) 할 일입니다.", 409)
             # 완료·취소된 것은 어떤 처리도 하지 않는다(휴지통으로 보내면 완료 상태를 되돌릴 길이 없다)
             if snap.get("status") != "open":
                 return _err("이미 완료·취소된 할 일입니다.", 409)
@@ -590,7 +613,7 @@ def _act_sync(tid: str, rec: dict, rule: str, summary: str, parent: str = "", so
                     if summary and rec["action"] not in ("trash", "skip", "recurring_done") else "")
         try:
             with get_conn() as conn:
-                row = _record(conn, tid, snap, rec, detail, summary, rule, undo, source)
+                row = _record(conn, tid, snap, rec, detail, summary, rule, undo, source, grp)
         except Exception as ex:
             # 기록을 못 남기면 되돌릴 길도 없으니, Things 쪽을 곧바로 원래대로 돌린다(Codex 검토 3)
             try:
@@ -698,7 +721,7 @@ def _act_suggest(sid: int, rec: dict, summary: str, source: str = "tab"):
         snap = {"name": r["title"]}
         try:
             with get_conn() as conn:
-                row = _record(conn, tid, snap, rec, detail, summary, "suggest", undo, source)
+                row = _record(conn, tid, snap, rec, detail, summary, "suggest", undo, source, "suggest")
         except Exception as ex:
             return _err(f"처리 기록을 저장하지 못했습니다({type(ex).__name__}). {rollback('record')}", 500)
         return {"ok": True, "action": _action_row(row)}

@@ -27,7 +27,8 @@
         }
         let d = null;
         try { d = await r.json(); } catch (e) { /* 아래에서 처리 */ }
-        if (!d) return { ok: false, error: `서버 오류(${r.status})` };
+        if (!d) return { ok: false, error: `서버 오류(${r.status})`, status: r.status };
+        if (!d.ok) d.status = r.status;
         return d;
     }
     const postJSON = (url, body) => api(url, {
@@ -54,11 +55,8 @@
             return;
         }
         S.data = d;
-        const openDaily = d.daily.filter((x) => x.state === 'open').length;
-        const cnt = { daily: d.daily.length ? `${openDaily}/${d.daily.length}` : '0',
-            inbox: d.counts.inbox, projects: d.counts.projects, recurring: d.counts.recurring, suggest: d.counts.suggest || 0 };
-        GROUPS.forEach((g) => { const b = $(`[data-c="${g}"]`); if (b) b.textContent = cnt[g]; });
-        updateBadge();
+        d.done_list = d.done_list || [];
+        updateCounts();
         $('[data-k="inbox"]', $('#gtd-tiles')).textContent = d.counts.inbox;
         if (!d.daily.length && S.group === 'daily' && !renderCards._touched) S.group = 'inbox';
         if (urlGroup && !renderCards._touched) renderCards._touched = true;
@@ -71,33 +69,69 @@
         return S.data[g] || [];
     }
 
+    // 오늘 처리한 것(되돌리지 않은 기록). 목록에서는 빼고 그 묶음 맨 아래에 흐리게 다시 보인다.
+    // 프로젝트에 할 일을 더한 기록(add_next)은 프로젝트 자체를 처리한 것이 아니라 그 프로젝트 안에만 보인다.
+    function doneIds() {
+        return new Set((S.data ? S.data.done_list : []).filter((r) => r.action !== 'add_next').map((r) => r.things_id));
+    }
+    function openOf(g) {
+        const ids = doneIds();
+        return listOf(g).filter((x) => !ids.has(x.id));
+    }
+    function doneOf(g) {
+        return S.data ? S.data.done_list.filter((r) => r.grp === g) : [];
+    }
+
+    // 묶음 머리 숫자 = 남은 수(회차는 남은/오늘 전체), 메뉴 배지 = 회차 남은 수
+    function updateCounts() {
+        GROUPS.forEach((g) => {
+            const b = $(`[data-c="${g}"]`);
+            if (!b) return;
+            const n = openOf(g).length;
+            b.textContent = g === 'daily' ? (n + doneOf('daily').length ? `${n}/${n + doneOf('daily').length}` : '0') : n;
+        });
+        updateBadge();
+    }
+
+    function doneCardHTML(r) {
+        const src = r.source === 'chat' ? ' · 대화' : '';
+        return `<div class="gtd-donec${r.id === S.justDone ? ' is-new' : ''}">
+            <span class="gtd-donek" aria-hidden="true">✓</span>
+            <div class="gtd-doneb"><div class="gtd-ct">${esc(r.title || '(제목 없음)')}</div>
+            <div class="gtd-cm"><span class="gtd-pill">${esc(r.kind)}</span><span>${esc((r.ts || '').slice(11, 16))}${src}</span>${r.detail ? `<span>${esc(r.detail)}</span>` : ''}</div></div>
+            ${r.undoable ? `<button type="button" class="gtd-doneu" data-undo="${r.id}">되돌리기</button>` : ''}
+        </div>`;
+    }
+    function doneBlock(rows) {
+        return rows.length ? `<div class="gtd-donehead">오늘 처리 ${rows.length}</div>` + rows.map(doneCardHTML).join('') : '';
+    }
+
     function sugCardHTML(x) {
         const when = x.when_hint ? `<span class="gtd-pill">언제쯤 ${esc(x.when_hint)}</span>` : '';
-        const done = x.state === 'done' ? `<span class="gtd-pill">${esc(x.done_label)}</span>` : '';
-        return `<div class="gtd-sugw${x.state === 'done' ? ' is-done' : ''}">
-            <button type="button" class="gtd-cardi${x.state === 'done' ? ' is-done' : ''}" data-id="${esc(x.id)}"
+        return `<div class="gtd-sugw">
+            <button type="button" class="gtd-cardi" data-id="${esc(x.id)}"
             aria-current="${S.cur && S.cur.id === x.id ? 'true' : 'false'}">
             <div class="gtd-ct">${esc(x.title)}</div>
-            <div class="gtd-cm">${done}<span>${esc(x.where)}</span>${when}<span class="gtd-pill">${x.age ? x.age + '일 전 제안' : '오늘 제안'}</span></div>
+            <div class="gtd-cm"><span>${esc(x.where)}</span>${when}<span class="gtd-pill">${x.age ? x.age + '일 전 제안' : '오늘 제안'}</span></div>
             ${x.notes ? `<div class="gtd-cn">${esc(x.notes)}</div>` : ''}
             </button>
-            ${x.state === 'done' ? '' : `<div class="gtd-sug-acts">
+            <div class="gtd-sug-acts">
                 <button type="button" data-sa="accept" data-id="${esc(x.id)}">Things에 넣기</button>
-                <button type="button" data-sa="reject" data-id="${esc(x.id)}">안 함</button></div>`}
+                <button type="button" data-sa="reject" data-id="${esc(x.id)}">안 함</button></div>
         </div>`;
     }
 
     function recCardHTML(x) {
         const last = x.last_done ? (x.since ? `${x.since}일 전에 함` : '오늘 함') : '아직 기록 없음';
-        return `<div class="gtd-sugw${x.state === 'done' ? ' is-done' : ''}">
-            <button type="button" class="gtd-cardi${x.state === 'done' ? ' is-done' : ''}" data-id="${esc(x.id)}"
+        return `<div class="gtd-sugw">
+            <button type="button" class="gtd-cardi" data-id="${esc(x.id)}"
             aria-current="${S.cur && S.cur.id === x.id ? 'true' : 'false'}">
-            <div class="gtd-ct">${esc(x.title)}</div>
+            <div class="gtd-ct">${esc(x.title || '(제목 없음)')}</div>
             <div class="gtd-cm"><span class="gtd-pill${x.since == null || x.since >= 14 ? ' is-old' : ''}">${last}</span></div>
             ${x.notes ? `<div class="gtd-cn">${esc(x.notes)}</div>` : ''}
             </button>
-            ${x.state === 'done' ? '' : `<div class="gtd-sug-acts">
-                <button type="button" data-sa="recurring_done" data-id="${esc(x.id)}">했음</button></div>`}
+            <div class="gtd-sug-acts">
+                <button type="button" data-sa="recurring_done" data-id="${esc(x.id)}">했음</button></div>
         </div>`;
     }
 
@@ -105,12 +139,10 @@
         if (isSug(x)) return sugCardHTML(x);
         if (x.rule === 'recurring') return recCardHTML(x);
         const old = x.age >= 30 ? ' is-old' : '';
-        const slot = x.slot ? `<span class="gtd-pill">${x.slot === 'am' ? '아침' : '오후'} 회차</span>` : '';
-        const done = x.state === 'done' ? `<span class="gtd-pill">${esc(x.done_label)}</span>` : '';
-        return `<button type="button" class="gtd-cardi${x.state === 'done' ? ' is-done' : ''}" data-id="${esc(x.id)}"
+        return `<button type="button" class="gtd-cardi" data-id="${esc(x.id)}"
             aria-current="${S.cur && S.cur.id === x.id ? 'true' : 'false'}">
-            <div class="gtd-ct">${esc(x.title)}</div>
-            <div class="gtd-cm">${slot}${done}<span>${esc(x.where)}</span>${x.rule === 'project'
+            <div class="gtd-ct">${esc(x.title || '(제목 없음)')}</div>
+            <div class="gtd-cm"><span>${esc(x.where)}</span>${x.rule === 'project'
                 ? `<span class="gtd-pill${x.open_n ? '' : ' is-old'}">${x.open_n ? '남은 할 일 ' + x.open_n : '다음 행동 없음'}</span>`
                 : `<span class="gtd-pill${old}">${x.age}일째</span>`}${x.rule_label && S.group === 'daily' ? `<span>${esc(x.rule_label)}</span>` : ''}</div>
             ${x.notes ? `<div class="gtd-cn">${esc(x.notes)}</div>` : ''}
@@ -121,9 +153,11 @@
         $$('.gtd-seg [role="tab"]').forEach((b) => b.setAttribute('aria-selected', String(b.dataset.g === S.group)));
         const sy = $('#gtd-sync');
         if (sy) sy.hidden = S.group !== 'suggest';
-        const items = listOf(S.group);
+        const items = openOf(S.group);
+        items.forEach((x) => { x._g = S.group; });
+        const done = doneOf(S.group);
         const box = $('#gtd-cards');
-        if (!items.length) {
+        if (!items.length && !done.length) {
             const msg = { daily: '오늘 회차 항목과 Things Today 가 비었습니다(도서 반납은 뺍니다).',
                 inbox: 'Inbox 가 비었습니다.', projects: '진행 중인 프로젝트가 없습니다.', recurring: "Things '🔁 수시' 프로젝트에 할 일이 없습니다.",
                 suggest: '새 제안이 없습니다(매일 05:30 에 기록을 보고 만듭니다).' }[S.group];
@@ -132,11 +166,12 @@
         }
         const head = S.group === 'recurring'
             ? '<p class="gtd-sdhead">시간 날 때 하는 반복 일 · 오래 안 한 순 · \'했음\'은 Things 에서 완료하지 않고 기록만 남깁니다</p>' : '';
-        box.innerHTML = head + items.map(cardHTML).join('');
+        box.innerHTML = head + (items.length ? items.map(cardHTML).join('') : '<p class="gtd-empty">남은 것이 없습니다.</p>') + doneBlock(done);
+        S.justDone = null;
     }
 
     function findCard(id) {
-        for (const g of GROUPS) {
+        for (const g of [S.group, ...GROUPS]) {
             const x = listOf(g).find((y) => y.id === id);
             if (x) return x;
         }
@@ -171,6 +206,7 @@
         $('#gtd-parent').hidden = !card.parent;
         if (card.parent) $('#gtd-parent').textContent = '← ' + card.parent.title;
         $('#gtd-recs').innerHTML = '';
+        $$('#gtd-quick button').forEach((b) => { b.disabled = false; });
         $('#gtd-thread').innerHTML = '<div class="gtd-think"><span class="gtd-dots"><i></i><i></i><i></i></span>Things 에서 읽는 중…</div>';
         const d = await api('/gtd/api/item/' + encodeURIComponent(card.id));
         if (S.cur !== card) return;
@@ -201,7 +237,9 @@
         if (it.kind === 'project') meta.push('<span class="gtd-pill">프로젝트</span>');
         if (it.tags) meta.push(`<span class="gtd-pill">${esc(it.tags)}</span>`);
         meta.push(`<span class="gtd-pill${card.age >= 30 ? ' is-old' : ''}">${card.age}일째</span>`);
-        if (it.status !== 'open') meta.push(`<span class="gtd-pill">${esc(it.status)}</span>`);
+        const closed = it.status !== 'open' || it.list === 'Trash';
+        if (closed) meta.push(`<span class="gtd-pill">${it.list === 'Trash' ? '삭제됨' : '이미 완료'}</span>`);
+        $$('#gtd-quick button').forEach((b) => { b.disabled = closed; });
         $('#gtd-ph-meta').innerHTML = meta.join('');
         if (it.notes && it.notes.trim()) {
             $('#gtd-notes').hidden = false;
@@ -213,12 +251,18 @@
     }
 
     // 프로젝트 상담: 남은 할 일을 보여 주고, 누르면 그 할 일을 따로 열어 처리한다(돌아오면 프로젝트로)
-    function renderProjTodos(card, todos) {
+    function renderProjTodos(card, all) {
         const box = $('#gtd-ptodos');
+        const ids = doneIds();
+        const todos = all.filter((t) => !ids.has(t.id));
         box.hidden = false;
         box.innerHTML = `<div class="gtd-pt-h">남은 할 일 ${todos.length}건${todos.length ? ' · 눌러서 하나씩 처리' : ' · 아래 \'할 일 추가…\' 로 다음 행동을 넣으세요'}</div>` +
-            todos.map((t) => `<button type="button" class="gtd-pt" data-tid="${esc(t.id)}">${esc(t.name)}</button>`).join('');
+            todos.map((t) => `<button type="button" class="gtd-pt" data-tid="${esc(t.id)}">${esc(t.name)}</button>`).join('') +
+            doneBlock(doneOf('projects/' + card.id));
+        S.justDone = null;
         box.onclick = (e) => {
+            const u = e.target.closest('[data-undo]');
+            if (u) { undo(+u.dataset.undo); return; }
             const b = e.target.closest('[data-tid]');
             if (!b) return;
             const t = todos.find((x) => x.id === b.dataset.tid);
@@ -330,11 +374,11 @@
         if (cardArg && S.cur !== cardArg) {
             // 목록 카드의 단추로 바로 처리: 상담 칸을 열지 않고 반영한다
             S.busy = true;
-            const d = await postJSON('/gtd/api/act', Object.assign({ id: card.id, rule: card.rule, summary: '' }, rec));
+            const d = await postJSON('/gtd/api/act', Object.assign({ id: card.id, rule: card.rule, summary: '', grp: grpOf(card, rec) }, rec));
             S.busy = false;
-            if (!d.ok) { toast(d.error); return; }
+            if (!d.ok) { toast(d.error); if (d.status === 404 || d.status === 409) loadCandidates(true); return; }
             showUndo(d.action);
-            markDone(card.id, d.action.kind);
+            markDone(d.action);
             renderCards();
             refreshSide();
             return;
@@ -342,15 +386,18 @@
         setBusy(true, 'Things 에 반영하는 중…');
         const sumEl = $('#gtd-sum');
         const summary = sumEl ? sumEl.value.trim() : '';
-        const d = await postJSON('/gtd/api/act', Object.assign({ id: card.id, rule: card.rule, summary }, rec));
+        const d = await postJSON('/gtd/api/act', Object.assign({ id: card.id, rule: card.rule, summary, grp: grpOf(card, rec) }, rec));
         setBusy(false);
         if (d.ok && d.warn) toast(d.warn);
         if (!d.ok) {
             $('#gtd-thread').insertAdjacentHTML('beforeend', `<div class="gtd-msg is-err">${esc(d.error)}</div>`);
             $('#gtd-thread').scrollTop = $('#gtd-thread').scrollHeight;
+            // 이미 완료·삭제됐거나 Things 에 없으면 목록을 새로 읽어 바로잡는다
+            if (d.status === 404 || d.status === 409) loadCandidates(true);
             return;
         }
         showUndo(d.action);
+        markDone(d.action);
         closeQ();
         // 프로젝트 안 할 일을 처리했거나 프로젝트에 할 일을 더했으면 그 프로젝트를 다시 연다(남은 할 일 새로)
         if (card.parent || (card.rule === 'project' && (rec.target || rec.action === 'add_next'))) {
@@ -358,9 +405,8 @@
             refreshSide();
             return;
         }
-        // 처리한 카드는 목록에서 흐리게 두고, 같은 묶음의 다음 열린 카드로 넘어간다
-        markDone(card.id, d.action.kind);
-        const next = listOf(S.group).find((x) => x.state !== 'done' && x.id !== card.id);
+        // 처리한 카드는 그 묶음 맨 아래로 내려 흐리게 두고, 같은 묶음의 다음 열린 카드로 넘어간다
+        const next = openOf(S.group).find((x) => x.id !== card.id);
         if (next) openItem(next); else { S.cur = null; showPanel(false); }
         renderCards();
         refreshSide();
@@ -368,19 +414,23 @@
 
     // 메뉴의 GTD 배지 = 회차 묶음에서 아직 처리 안 한 수(처리하면 바로 줄인다)
     function updateBadge() {
-        const n = listOf('daily').filter((x) => x.state !== 'done').length;
+        const n = openOf('daily').length;
         $$('.gtd-badge').forEach((b) => { b.textContent = n; b.hidden = !n; });
         $$('.gtd-badge-sr').forEach((b) => { b.textContent = n ? `, 오늘 처리할 일 ${n}건` : ''; });
-        const dc = $('[data-c="daily"]');
-        if (dc && S.data) dc.textContent = S.data.daily.length ? `${n}/${S.data.daily.length}` : '0';
     }
 
-    function markDone(id, label) {
-        GROUPS.forEach((g) => listOf(g).forEach((x) => { if (x.id === id) { x.state = 'done'; x.done_label = label; } }));
-        updateBadge();
-        const left = listOf('suggest').filter((x) => x.state !== 'done').length;
-        const b = $('[data-c="suggest"]');
-        if (b && S.data) b.textContent = left;
+    // 처리한 묶음: 프로젝트 안 할 일(또는 프로젝트에 더한 할 일)은 그 프로젝트 칸, 나머지는 카드를 연 묶음
+    function grpOf(card, rec) {
+        if (card.parent) return 'projects/' + card.parent.id;
+        if (card.rule === 'project' && (rec.target || rec.action === 'add_next')) return 'projects/' + card.id;
+        return card._g || S.group;
+    }
+
+    function markDone(a) {
+        if (!S.data) return;
+        S.data.done_list.push(a);
+        S.justDone = a.id;
+        updateCounts();
     }
 
     // 제안을 Things 에 바로 넣는 기본값: Inbox, 언제쯤이 오늘 이후면 그날로
@@ -637,10 +687,12 @@
             renderCards();
         });
         $('#gtd-cards').addEventListener('click', (e) => {
+            const u = e.target.closest('[data-undo]');
+            if (u) { u.disabled = true; undo(+u.dataset.undo); return; }
             const sa = e.target.closest('[data-sa]');
             if (sa) {
                 const c = findCard(sa.dataset.id);
-                if (!c || c.state === 'done') return;
+                if (!c || doneIds().has(c.id)) return;
                 sa.disabled = true;
                 act(sa.dataset.sa === 'accept' ? sugAccept(c)
                     : sa.dataset.sa === 'recurring_done' ? { action: 'recurring_done', label: '했음' }

@@ -63,7 +63,6 @@ if "--real-gtd" not in sys.argv:
 
     gtd.candidates = lambda force=False: {"groups": {"inbox": [], "stalled": [], "stale": []},
                                            "source": "test", "at": "00:00"}
-    gtd.daily_items = lambda day: []
     gtd.snapshot = lambda tid: None
     gtd.things_cmd = _gtd_off
     gtd.reopen = _gtd_off

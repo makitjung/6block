@@ -46,16 +46,20 @@ def fake(monkeypatch, client):
                       area=v if k == "area" else None)
         return {"ok": True}
 
-    def reopen(tid):
-        calls.append(("reopen", tid))
-        st[tid]["status"] = "open"
+    def reopen(tid, also=()):
+        calls.append(("reopen", tid, *also))
+        for t in (tid, *also):
+            if t in st:
+                st[t]["status"] = "open"
 
     groups = {"inbox": [{"rule": "inbox", "id": TID, "title": "치과 예약", "where": "Inbox",
                          "notes": "", "cts": now - 5 * 86400, "mts": now}],
               "stalled": [{"rule": "stalled", "id": PID, "title": "이사 준비", "where": "영역:📆 Project",
                            "notes": "", "cts": now, "mts": now - 40 * 86400}],
               "stale": [],
-              "today": [{"rule": "today", "id": "ToDay1234567", "title": "오늘 할 일", "where": "Today", "notes": "",
+              "today": [{"rule": "today", "id": TID, "title": "치과 예약", "where": "Inbox", "notes": "",
+                         "cts": now - 5 * 86400, "mts": now},
+                        {"rule": "today", "id": "ToDay1234567", "title": "오늘 할 일", "where": "Today", "notes": "",
                          "cts": now, "mts": now},
                         {"rule": "today", "id": "LiBr12345678", "title": "책 반납일정", "where": "Today", "notes": "",
                          "cts": now, "mts": now}],
@@ -67,7 +71,6 @@ def fake(monkeypatch, client):
     monkeypatch.setattr(gtd, "snapshot", lambda tid: dict(st[tid]) if tid in st else None)
     monkeypatch.setattr(gtd, "things_cmd", cmd)
     monkeypatch.setattr(gtd, "reopen", reopen)
-    monkeypatch.setattr(gtd, "daily_items", lambda day: [dict(groups["inbox"][0], slot="am")])
     reply = ('치과는 전화 한 통이면 됩니다. 다음 행동으로 바꾸길 권합니다.\n```json\n'
              '{"recs": [{"action": "next_action", "label": "전화하기", "title": "치과에 전화해 예약하기", '
              '"to": "project:U10"}, {"action": "nope"}, {"action": "set_when", "date": "2026-13"}], '
@@ -83,13 +86,20 @@ def test_후보는_묶음별로_나오고_오늘_처리한_것은_빠진다(fake
     assert [x["id"] for x in d["inbox"]] == [TID]
     assert d["inbox"][0]["age"] == 5 and "stalled" not in d and "stale" not in d
     assert d["daily"][0]["state"] == "open"
-    # 회차 = 회차 항목 + Today(책 반납일정은 뺀다), 겹치면 한 번
+    # 회차 = Things Today(책 반납일정은 뺀다)
     assert [x["id"] for x in d["daily"]] == [TID, "ToDay1234567"]
     assert d["projects"][0]["open_n"] == 0 and d["counts"]["recurring"] == 3
-    assert c.post("/gtd/api/act", json={"id": TID, "action": "complete"}).json()["ok"]
+    assert c.post("/gtd/api/act", json={"id": TID, "action": "complete", "grp": "daily"}).json()["ok"]
     d = c.get("/gtd/api/candidates").json()
     assert d["inbox"] == [] and d["done_today"] == 1
-    assert d["daily"][0]["state"] == "done" and d["daily"][0]["done_label"] == "완료"
+    # 처리한 것은 목록에서 빠지고 done_list 로 온다(화면이 그 묶음 맨 아래에 흐리게)
+    assert [x["id"] for x in d["daily"]] == ["ToDay1234567"]
+    dl = d["done_list"]
+    assert len(dl) == 1 and dl[0]["things_id"] == TID and dl[0]["grp"] == "daily" and dl[0]["undoable"]
+    # 이상한 grp 는 버리고 규칙으로 짐작한다
+    c.post(f"/gtd/api/undo/{dl[0]['id']}")
+    c.post("/gtd/api/act", json={"id": TID, "action": "skip", "rule": "inbox", "grp": "x/../y"})
+    assert c.get("/gtd/api/candidates").json()["done_list"][-1]["grp"] == "inbox"
 
 
 def test_상담은_추천을_검사해_저장하고_다시_열면_이어진다(fake):
@@ -429,14 +439,47 @@ def test_CLI_는_같은_API_로_목록_처리_되돌리기를_한다(fake, monke
         return d
     monkeypatch.setattr(cli, "call", call)
     out = cli.cmd_list(["회차"], {})
-    assert out.startswith("[회차] 남은 2 / 2건") and TID in out and "책 반납일정" not in out
+    assert out.startswith("[회차] 남은 2건") and TID in out and "책 반납일정" not in out
     assert "[프로젝트]" in cli.cmd_list(["all"], {})
     msg = cli.cmd_act([TID, "완료"], {"summary": "대화에서 처리"})
     assert msg.startswith("성공 #") and fake["st"][TID]["status"] == "completed"
     aid = int(msg.split("#")[1].split()[0])
     assert "대화" in cli.cmd_today([], {})
+    # 회차에서 찾은 할 일이라 회차 묶음으로 남고, 목록에서는 빠진다
+    assert c.get("/gtd/api/candidates").json()["done_list"][-1]["grp"] == "daily"
+    assert cli.cmd_list(["회차"], {}).startswith("[회차] 남은 1건 · 오늘 처리 1건")
     assert cli.cmd_undo([str(aid)], {}).startswith("되돌림")
     assert fake["st"][TID]["status"] == "open"
     with pytest.raises(cli.CliError):
         cli.cmd_act([TID, "없는처리"], {})
     assert cli.main(["list", "없는묶음"]) == 2
+
+
+def test_삭제된_할_일은_409_로_이미_삭제라고_알린다(fake):
+    fake["st"][TID]["list"] = "Trash"
+    r = fake["client"].post("/gtd/api/act", json={"id": TID, "action": "complete"})
+    assert r.status_code == 409 and "삭제" in r.json()["error"]
+
+
+def test_남은_할_일이_있는_프로젝트를_완료하면_되돌릴_때_할_일도_다시_연다(fake):
+    c = fake["client"]
+    kid = "KiDs12345678"
+    fake["st"][kid] = {"ok": True, "id": kid, "kind": "todo", "name": "상자 사기", "notes": "", "status": "open",
+                       "tags": "", "project": "이사 준비", "area": None, "list": None}
+    fake["st"][PID]["open_todos"] = [{"id": kid, "name": "상자 사기"}]
+    r = c.post("/gtd/api/act", json={"id": PID, "action": "complete", "grp": "projects"}).json()
+    assert r["ok"] and "남은 할 일 1건도 완료" in r["action"]["detail"] and r["action"]["grp"] == "projects"
+    fake["st"][kid]["status"] = "completed"          # Things 는 프로젝트와 함께 남은 할 일도 완료한다
+    assert c.post(f"/gtd/api/undo/{r['action']['id']}").json()["ok"]
+    assert ("reopen", PID, kid) in fake["calls"]
+    assert fake["st"][PID]["status"] == "open" and fake["st"][kid]["status"] == "open"
+
+
+def test_프로젝트_안_할_일_처리는_그_프로젝트_묶음으로_남는다(fake):
+    c = fake["client"]
+    kid = "KiDs12345678"
+    fake["st"][kid] = {"ok": True, "id": kid, "kind": "todo", "name": "상자 사기", "notes": "", "status": "open",
+                       "tags": "", "project": "이사 준비", "area": None, "list": None}
+    fake["st"][PID]["open_todos"] = [{"id": kid, "name": "상자 사기"}]
+    r = c.post("/gtd/api/act", json={"id": PID, "action": "complete", "target": kid}).json()
+    assert r["action"]["grp"] == f"projects/{PID}" and r["action"]["things_id"] == kid

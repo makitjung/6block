@@ -167,8 +167,6 @@
 .gtd-cardi { display: block; width: 100%; text-align: left; font: inherit; color: var(--text); background: var(--surface); border: 1px solid var(--border); border-radius: var(--r-md); padding: 10px 12px; cursor: pointer; transition: border-color .15s, background .15s; }
 .gtd-cardi:hover { background: var(--surface-hover); }
 .gtd-cardi[aria-current="true"] { border-color: var(--accent); box-shadow: inset 3px 0 0 var(--accent); background: var(--accent-soft); }
-.gtd-cardi.is-done { opacity: .55; }
-.gtd-cardi.is-done .gtd-ct { text-decoration: line-through; }
 .gtd-ct { font-weight: 600; font-size: 14px; line-height: 1.35; overflow-wrap: anywhere; }
 .gtd-cm { display: flex; flex-wrap: wrap; gap: 4px 8px; margin-top: 4px; font-size: 12px; color: var(--text-muted); }
 .gtd-pill { display: inline-block; font-size: 11px; padding: 1px 7px; border-radius: var(--r-pill); background: var(--surface-3); color: var(--text-soft); }
@@ -227,6 +225,18 @@
 .gtd-pt:hover { background: var(--surface-hover); border-color: var(--accent); }
 .gtd-parent { font: inherit; font-size: 12.5px; color: var(--accent); background: none; border: 0; padding: 0 0 2px; cursor: pointer; text-align: left; }
 .gtd-sdhead { font-size: 12.5px; color: var(--text-muted); padding: 0 2px 4px; margin: 0; }
+/* 오늘 처리한 것: 묶음 맨 아래에 흐리게, 체크·처리 종류·시각·되돌리기 */
+.gtd-donehead { font-size: 12px; font-weight: 600; color: var(--text-muted); margin: 10px 2px 2px; padding-top: 8px; border-top: 1px dashed var(--border); }
+.gtd-donec { display: flex; align-items: center; gap: 10px; padding: 8px 10px; border: 1px solid var(--border); border-radius: var(--r-sm); background: var(--surface); opacity: .58; }
+.gtd-donec .gtd-ct { text-decoration: line-through; text-decoration-color: var(--border-strong); }
+.gtd-doneb { flex: 1; min-width: 0; }
+.gtd-donek { flex: none; width: 22px; height: 22px; border-radius: 50%; display: grid; place-items: center; font-size: 13px; color: #fff; background: var(--s1); }
+.gtd-doneu { flex: none; font: inherit; font-size: 12px; padding: 4px 9px; min-height: 30px; border: 1px solid var(--border-strong); border-radius: var(--r-sm); background: var(--surface); color: var(--text); cursor: pointer; }
+.gtd-donec:hover, .gtd-donec:focus-within { opacity: .85; }
+.gtd-donec.is-new { animation: gtd-dropin .45s ease-out; }
+@keyframes gtd-dropin { from { opacity: 1; transform: translateY(-10px); background: var(--accent-soft); } to { opacity: .58; transform: none; } }
+@media (prefers-reduced-motion: reduce) { .gtd-donec.is-new { animation: none; } }
+#gtd-quick button:disabled { opacity: .4; cursor: not-allowed; }
 .gtd-quick button[data-q="recurring_done"] { color: var(--accent); border-color: var(--accent); font-weight: 600; }
 .gtd-quick button[hidden] { display: none; }
 .gtd-sum { display: flex; flex-direction: column; gap: 4px; font-size: 12px; color: var(--text-muted); }
@@ -235,7 +245,6 @@
 .gtd-sync { display: block; font-size: 13px; color: var(--accent); background: var(--accent-soft); border-radius: var(--r-md); padding: 8px 12px; margin-bottom: 8px; text-decoration: none; }
 .gtd-sync[hidden] { display: none; }
 .gtd-sugw { display: flex; flex-direction: column; gap: 6px; }
-.gtd-sugw.is-done { opacity: .9; }
 .gtd-sug-acts { display: flex; gap: 6px; padding-left: 2px; }
 .gtd-sug-acts button { font: inherit; font-size: 12.5px; border: 1px solid var(--border); background: var(--surface); color: var(--text-soft); border-radius: var(--r-pill); padding: 5px 12px; min-height: 32px; cursor: pointer; }
 .gtd-sug-acts button[data-sa="accept"], .gtd-sug-acts button[data-sa="recurring_done"] { color: var(--accent); border-color: var(--accent); font-weight: 600; }

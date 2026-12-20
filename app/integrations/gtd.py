@@ -1,6 +1,6 @@
 # GTD 검토 탭의 바깥 연결: Things 후보·할 일 읽기, things.py 로 쓰기, Logbook 읽기, claude -p 상담(구독 한도)
 """Things 쓰기는 (CWK)일상/bin/things.py 하위명령으로만 한다(완료 되돌리기만 6block things.set_completed).
-후보는 (CWK)일상/bin/gtd_pick.py·gtd_daily_state.json 을 그대로 읽는다(규칙을 두 곳에 두지 않는다).
+후보는 (CWK)일상/bin/gtd_pick.py 를 그대로 읽는다(규칙을 두 곳에 두지 않는다).
 상담은 이 맥의 Claude Code 로그인(구독)으로 claude -p 를 부른다. API 키 환경변수는 지우고 부른다.
 """
 import glob
@@ -20,7 +20,6 @@ from zoneinfo import ZoneInfo
 
 KST = ZoneInfo("Asia/Seoul")
 CWK_BIN = Path.home() / "Library/Mobile Documents/com~apple~CloudDocs/(CWK)일상/bin"
-STATE_FILE = CWK_BIN.parent / "data" / "gtd_daily_state.json"
 THINGS_PY = CWK_BIN / "things.py"
 PY = "/usr/bin/python3"     # (CWK)일상 도구는 시스템 파이썬으로 돈다(표준 라이브러리만 씀)
 # launchd 로 뜬 서버는 키체인 로그인을 못 볼 수 있어, stock_expert .env 의 장기 토큰을 같이 넘긴다
@@ -53,21 +52,6 @@ def _load_pick():
         sys.path.insert(0, str(CWK_BIN))
     import gtd_pick  # noqa: E402  (iCloud 폴더의 도구. 규칙의 원본이 그쪽이다)
     return gtd_pick.load(30)
-
-
-def daily_items(day: str) -> list[dict]:
-    """정기 회차(gtd_daily) 오늘 아침·오후 항목. 파일이 없거나 깨졌으면 빈 목록."""
-    try:
-        st = json.loads(STATE_FILE.read_text(encoding="utf-8"))
-    except (OSError, ValueError):
-        return []
-    out, seen = [], set()
-    for slot in ("am", "pm"):
-        for x in (st.get(day, {}).get(slot) or {}).get("items", []):
-            if x.get("id") and x["id"] not in seen:
-                seen.add(x["id"])
-                out.append(dict(x, slot=slot))
-    return out
 
 
 # Today 목록, 진짜 프로젝트(📆 Project 영역 또는 영역 없음)의 남은 할 일, '🔁 수시' 프로젝트의 할 일. 프로젝트는 목록에서 뺀다.
@@ -258,14 +242,28 @@ def things_cmd(*args: str, timeout: int = 70) -> dict:
     return d
 
 
-def reopen(tid: str) -> None:
-    """완료를 되돌린다. things.py 에 다시 열기가 없어 6block 의 Things 연동을 쓴다."""
+# 할 일·프로젝트를 다시 연다. 프로젝트는 'to do id' 로 안 잡혀 project id 로 한 번 더 본다.
+_REOPEN = """on run argv
+tell application "Things3"
+  repeat with theId in argv
+    try
+      set status of to do id (theId as text) to open
+    on error
+      set status of project id (theId as text) to open
+    end try
+  end repeat
+end tell
+return "ok"
+end run"""
+
+
+def reopen(tid: str, also: list | tuple = ()) -> None:
+    """완료를 되돌린다. 프로젝트를 완료하면 Things 가 남은 할 일도 함께 완료하므로, 그때 열려 있던
+    할 일(also)도 다시 연다. things.py 에 다시 열기가 없어 여기서 직접 스크립트를 돌린다."""
     from app.integrations import things
-    # things.set_completed 와 같은 스크립트를 직접 돌린다(그 함수는 things.enabled() 를 보는데,
-    # 격리 서버는 오늘 탭의 Things 쓰기를 막으려고 그것을 꺼 둔다)
     try:
-        r = subprocess.run(["osascript", "-e", things._SET_SCRIPT, tid, "0"],
-                           capture_output=True, text=True, timeout=15)
+        r = subprocess.run(["osascript", "-e", _REOPEN, tid, *also],
+                           capture_output=True, text=True, timeout=15 + 3 * len(also))
     except subprocess.TimeoutExpired:
         r = None
     if r is None or r.returncode != 0 or r.stdout.strip() != "ok":

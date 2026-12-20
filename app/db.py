@@ -268,6 +268,9 @@ def _migrate(conn: sqlite3.Connection):
     gtd_cols = {r[1] for r in conn.execute("PRAGMA table_info(gtd_action)").fetchall()}
     if "source" not in gtd_cols:
         conn.execute("ALTER TABLE gtd_action ADD COLUMN source TEXT NOT NULL DEFAULT 'tab'")
+    # 처리한 묶음(오늘 처리한 카드를 그 묶음 맨 아래에 흐리게 다시 보인다)
+    if "grp" not in gtd_cols:
+        conn.execute("ALTER TABLE gtd_action ADD COLUMN grp TEXT")
 
 
 def _next_no(conn, kind: str) -> int:
