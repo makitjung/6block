@@ -69,7 +69,8 @@ def _sug_snap(r: dict) -> dict:
     """제안 한 건을 상세 칸이 쓰는 모양으로(kind=suggest)."""
     return {"kind": "suggest", "id": f"sg{r['id']}", "name": r["title"], "notes": r.get("reason") or "",
             "source": r.get("source") or "", "made_date": r["made_date"], "when_hint": r.get("when_hint") or "",
-            "status": r["status"], "list": "", "project": "", "area": "", "tags": ""}
+            "status": r["status"], "list": "", "project": "", "area": "", "tags": "",
+            "check_only": r.get("check_only") or ""}
 
 
 def _sug_cards() -> list[dict]:
@@ -91,7 +92,8 @@ def _sug_cards() -> list[dict]:
             age = 0
         out.append({"id": f"sg{r['id']}", "title": r["title"], "where": r.get("source") or "제안",
                     "rule": "suggest", "rule_label": RULE_LABEL["suggest"], "age": age,
-                    "notes": (r.get("reason") or "")[:80], "when_hint": r.get("when_hint") or ""})
+                    "notes": (r.get("reason") or "")[:80], "when_hint": r.get("when_hint") or "",
+                    "check_only": r.get("check_only") or ""})
     return out
 
 
@@ -194,6 +196,7 @@ async def gtd_recurring(request: Request):
     title = " ".join(str(body.get("title") or "").split())[:200]
     notes = str(body.get("notes") or "").strip()[:2000]
     tid = str(body.get("id") or "")
+    chk = body.get("check_only") is True
     if op not in ("add", "edit", "trash"):
         return _err("op 는 add·edit·trash 가운데 하나입니다.")
     if op in ("add", "edit") and (not title or title.startswith("-")):
@@ -201,15 +204,16 @@ async def gtd_recurring(request: Request):
     if op != "add" and not gtd.valid_id(tid):
         return _err("잘못된 할 일 id")
     from starlette.concurrency import run_in_threadpool
-    return await run_in_threadpool(_recurring_sync, op, tid, title, notes)
+    return await run_in_threadpool(_recurring_sync, op, tid, title, notes, chk)
 
 
-def _recurring_sync(op: str, tid: str, title: str, notes: str):
+def _recurring_sync(op: str, tid: str, title: str, notes: str, chk: bool = False):
     short = re.sub(r"\s+", " ", notes)[:80]
     with _WRITE_LOCK:
         try:
             if op == "add":
-                args = ["add", title, "--to", gtd.RECURRING_PROJECT] + (["--notes", notes] if notes else [])
+                args = (["add", title, "--to", gtd.RECURRING_PROJECT] + (["--notes", notes] if notes else [])
+                        + (["--tags", gtd.CHECK_TAG] if chk else []))
                 new = gtd.things_cmd(*args)
                 now = int(time.time())
                 item = {"rule": "recurring", "id": new.get("id", ""), "title": title, "where": gtd.RECURRING_PROJECT,
@@ -483,7 +487,8 @@ def _apply(rec: dict, tid: str, snap: dict) -> tuple[str, dict]:
         if snap.get("kind") != "project":
             raise GtdError("다음 행동 추가는 프로젝트에만 할 수 있습니다.")
         d = gtd.things_cmd("add", rec["title"], "--to", snap["name"],
-                           *(["--when", rec["date"]] if rec.get("date") else []))
+                           *(["--when", rec["date"]] if rec.get("date") else []),
+                           *(["--tags", gtd.CHECK_TAG] if rec.get("check_only") else []))
         undo["new_id"] = d.get("id") or ""
         undo["add_title"] = rec["title"]
         return f"프로젝트에 '{rec['title']}' 추가" + (f" · {rec['date']}" if rec.get("date") else ""), undo
@@ -654,6 +659,9 @@ def _sug_add(r: dict, rec: dict, summary: str = "") -> tuple[str, str]:
                                    f"(6블록 제안 · {r.get('source') or '엔진'} · {r['made_date']})",
                                    _note_line(summary) if summary else "") if x)
     args = ["add", title, "--notes", notes]
+    # 확인용 태그: 매킷이 고른 값이 먼저, 없으면 엔진이 '확실'하다고 본 것만(애매는 카드에서 고르게 둔다)
+    if rec.get("check_only", r.get("check_only") == "yes"):
+        args += ["--tags", gtd.CHECK_TAG]
     kind, _, name = to.partition(":")
     if kind == "project":
         args += ["--to", name]

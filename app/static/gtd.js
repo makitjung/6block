@@ -117,18 +117,36 @@
         return rows.length ? `<div class="gtd-donehead">오늘 처리 ${rows.length}</div>` + rows.map(doneCardHTML).join('') : '';
     }
 
+    // 확인용(확인만 하면 되는 일) 여부: 매킷이 칩에서 고른 값이 먼저, 없으면 엔진이 '확실'하다고 본 것만
+    function chkOf(x) {
+        const v = (S.chk || {})[x.id];
+        return v !== undefined ? v : x.check_only === 'yes';
+    }
+    function chkChipHTML(x) {
+        const v = (S.chk || {})[x.id];
+        if (x.check_only === 'maybe' && v === undefined) {
+            return `<div class="gtd-chk-q">확인만 하면 되는 일일까요?
+                <button type="button" data-chk="1" data-id="${esc(x.id)}">예</button>
+                <button type="button" data-chk="0" data-id="${esc(x.id)}">아니요</button></div>`;
+        }
+        return '';
+    }
+
     function sugCardHTML(x) {
         const when = x.when_hint ? `<span class="gtd-pill">언제쯤 ${esc(x.when_hint)}</span>` : '';
         return `<div class="gtd-sugw">
             <button type="button" class="gtd-cardi" data-id="${esc(x.id)}"
             aria-current="${S.cur && S.cur.id === x.id ? 'true' : 'false'}">
             <div class="gtd-ct">${esc(x.title)}</div>
-            <div class="gtd-cm"><span>${esc(x.where)}</span>${when}<span class="gtd-pill">${x.age ? x.age + '일 전 제안' : '오늘 제안'}</span></div>
+            <div class="gtd-cm"><span>${esc(x.where)}</span>${when}<span class="gtd-pill">${x.age ? x.age + '일 전 제안' : '오늘 제안'}</span>${chkOf(x) ? `<span class="gtd-pill is-chk" title="Things 에 '확인용' 태그로 넣습니다">확인용</span>` : ''}</div>
             ${x.notes ? `<div class="gtd-cn">${esc(x.notes)}</div>` : ''}
             </button>
             <div class="gtd-sug-acts">
-                <button type="button" data-sa="accept" data-id="${esc(x.id)}">Things에 넣기</button>
-                <button type="button" data-sa="reject" data-id="${esc(x.id)}">안 함</button></div>
+                <button type="button" data-sa="accept" data-id="${esc(x.id)}" aria-label="Things에 넣기: ${esc(x.title)}" title="Things에 넣기">
+                    <svg viewBox="0 0 24 24" width="26" height="26" aria-hidden="true"><circle cx="12" cy="12" r="12" fill="var(--things-blue)"/><path d="M12 7v10M7 12h10" stroke="#fff" stroke-width="2.2" stroke-linecap="round"/></svg></button>
+                <button type="button" data-sa="reject" data-id="${esc(x.id)}" aria-label="안 함: ${esc(x.title)}" title="안 함">
+                    <svg viewBox="0 0 24 24" width="22" height="22" aria-hidden="true"><circle cx="12" cy="12" r="11" fill="none" stroke="currentColor" stroke-width="1.3"/><path d="M8.6 8.6l6.8 6.8M15.4 8.6l-6.8 6.8" stroke="currentColor" stroke-width="1.6" stroke-linecap="round"/></svg></button></div>
+            ${chkChipHTML(x)}
         </div>`;
     }
 
@@ -147,6 +165,7 @@
         return `<form class="gtd-recf" data-rid="${esc(x.id)}">
             <label><span>제목</span><input name="title" maxlength="200" required value="${esc(x.title || '')}"></label>
             <label><span>메모(선택)</span><textarea name="notes" rows="3" maxlength="2000">${esc(x.full_notes != null ? x.full_notes : '')}</textarea></label>
+            ${x.id === 'new' ? '<label class="gtd-chk"><input type="checkbox" name="chk"> 확인용(확인만 하면 되는 일)</label>' : ''}
             <div class="gtd-recf-a"><button type="submit" class="is-primary">${x.id === 'new' ? '추가' : '저장'}</button>
             <button type="button" data-re="cancel">취소</button>
             ${x.id === 'new' ? '' : `<button type="button" class="is-del" data-re="trash" data-id="${esc(x.id)}">삭제</button>`}</div>
@@ -226,7 +245,8 @@
         const title = form.title.value.trim(), notes = form.notes.value.trim();
         if (!title) { form.title.focus(); return; }
         b.disabled = true;
-        const d = await postJSON('/gtd/api/recurring', id === 'new' ? { op: 'add', title, notes } : { op: 'edit', id, title, notes });
+        const d = await postJSON('/gtd/api/recurring', id === 'new'
+            ? { op: 'add', title, notes, check_only: !!(form.chk && form.chk.checked) } : { op: 'edit', id, title, notes });
         b.disabled = false;
         if (!d.ok) { toast(d.error); return; }
         const list = listOf('recurring');
@@ -502,7 +522,7 @@
     // 제안을 Things 에 바로 넣는 기본값: Inbox, 언제쯤이 오늘 이후면 그날로
     function sugAccept(card) {
         const today = new Date(Date.now() + 9 * 36e5).toISOString().slice(0, 10);
-        const rec = { action: 'accept', label: 'Things에 넣기', to: 'inbox' };
+        const rec = { action: 'accept', label: 'Things에 넣기', to: 'inbox', check_only: chkOf(card) };
         if (card.when_hint && card.when_hint >= today) rec.date = card.when_hint;
         return rec;
     }
@@ -522,10 +542,13 @@
         f.hidden = false;
         f.dataset.q = q;
         inp.hidden = false; sel.hidden = true; dt.hidden = true;
+        const ck = $('#gtd-qchk');      // 새 할 일을 넣는 칸(프로젝트 할 일 추가·제안 넣기)에서만 보인다
+        ck.hidden = true; $('input', ck).checked = false;
         if (q === 'next_action' && S.item && S.item.kind === 'project') {
             $('#gtd-qlabel').textContent = '이 프로젝트에 넣을 할 일(동사로 끝나게) · 날짜는 비우면 날짜 없이';
             inp.type = 'text'; inp.value = '';
             dt.hidden = false; dt.value = '';
+            ck.hidden = false;
         } else if (q === 'accept') {
             $('#gtd-qlabel').textContent = '넣을 제목 · 둘 곳 · 날짜(비우면 날짜 없이)';
             inp.type = 'text'; inp.value = S.cur ? S.cur.title : '';
@@ -533,6 +556,7 @@
             sel.innerHTML = [['inbox', 'Inbox']].concat(places().filter(([v]) => v.startsWith('project:') || v.startsWith('area:')))
                 .map(([v, l]) => `<option value="${esc(v)}">${esc(l)}</option>`).join('');
             dt.value = S.cur && S.cur.when_hint ? S.cur.when_hint : '';
+            ck.hidden = false; $('input', ck).checked = !!(S.cur && chkOf(S.cur));
         } else if (q === 'next_action') {
             $('#gtd-qlabel').textContent = S.item && S.item.kind === 'project'
                 ? '이 프로젝트의 다음 행동(동사로 시작하는 몸 동작)' : '다음 행동으로 바꿀 제목과 둘 곳';
@@ -762,6 +786,8 @@
             if (u) { u.disabled = true; undo(+u.dataset.undo); return; }
             const re = e.target.closest('[data-re]');
             if (re) { recEdit(re.dataset.re, re.dataset.id, re); return; }
+            const ch = e.target.closest('[data-chk]');
+            if (ch) { (S.chk = S.chk || {})[ch.dataset.id] = ch.dataset.chk === '1'; renderCards(); return; }
             const sa = e.target.closest('[data-sa]');
             if (sa) {
                 const c = findCard(sa.dataset.id);
@@ -805,7 +831,7 @@
                 if (!v) { $('#gtd-qinput').focus(); return; }
                 const dv = $('#gtd-qdate').value;
                 act(S.item && S.item.kind === 'project'
-                    ? Object.assign({ action: 'add_next', title: v }, dv ? { date: dv } : {})
+                    ? Object.assign({ action: 'add_next', title: v, check_only: $('#gtd-qchk input').checked }, dv ? { date: dv } : {})
                     : { action: 'next_action', title: v, to });
             } else if (q === 'set_when') {
                 if (!/^\d{4}-\d{2}-\d{2}$/.test(v)) { $('#gtd-qinput').focus(); return; }
@@ -813,7 +839,8 @@
             } else if (q === 'move') {
                 act({ action: 'move', to });
             } else if (q === 'accept') {
-                const rec = { action: 'accept', to };
+                const rec = { action: 'accept', to, check_only: $('#gtd-qchk input').checked };
+                if (S.cur) (S.chk = S.chk || {})[S.cur.id] = rec.check_only;
                 if (v && S.cur && v !== S.cur.title) rec.title = v;
                 const dv = $('#gtd-qdate').value;
                 if (dv) rec.date = dv;

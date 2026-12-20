@@ -193,3 +193,51 @@ def test_impossible_date_rejected(client, things):
     sid = _seed()
     assert client.post("/gtd/api/act", json={"id": f"sg{sid}", "action": "accept",
                                              "date": "2026-99-99"}).status_code == 400
+
+
+def _seed_check(check):
+    conn = _db()
+    conn.execute("DELETE FROM suggestion")
+    conn.commit()
+    suggest_store.add(conn, "2026-12-18", [{"title": "반납일 확인", "check": check}])
+    sid = conn.execute("SELECT id FROM suggestion").fetchone()[0]
+    conn.close()
+    return sid
+
+
+def _tagged(calls):
+    add = [a for a in calls if a[0] == "add"][-1]
+    return "--tags" in add and add[add.index("--tags") + 1] == "확인용"
+
+
+def test_check_only_tag_follows_engine_or_choice(client, things):
+    """엔진이 '확실'이면 '확인용' 태그, '애매'면 카드에 묻고(기본 태그 없음), 매킷이 고른 값이 먼저다(2026-12-20)."""
+    st, calls = things
+    sid = _seed_check("확실")
+    card = next(x for x in client.get("/gtd/api/candidates").json()["suggest"] if x["id"] == f"sg{sid}")
+    assert card["check_only"] == "yes"
+    assert client.post("/gtd/api/act", json={"id": f"sg{sid}", "action": "accept"}).json()["ok"] and _tagged(calls)
+    sid = _seed_check("애매")
+    assert client.post("/gtd/api/act", json={"id": f"sg{sid}", "action": "accept"}).json()["ok"] and not _tagged(calls)
+    sid = _seed_check("애매")
+    client.post("/gtd/api/act", json={"id": f"sg{sid}", "action": "accept", "check_only": True})
+    assert _tagged(calls)
+    sid = _seed_check("확실")
+    client.post("/gtd/api/act", json={"id": f"sg{sid}", "action": "accept", "check_only": False})
+    assert not _tagged(calls)
+    sid = _seed_check("아님")
+    client.post("/gtd/api/act", json={"id": f"sg{sid}", "action": "accept", "check_only": "yes"})  # 참·거짓만 받는다
+    assert not _tagged(calls)
+
+
+def test_old_suggest_db_gets_check_column(tmp_path):
+    import sqlite3
+    p = tmp_path / "s.db"
+    c = sqlite3.connect(p)
+    c.execute("CREATE TABLE suggestion (id INTEGER PRIMARY KEY, made_date TEXT NOT NULL, title TEXT NOT NULL, reason TEXT,"
+              " source TEXT, when_hint TEXT, status TEXT NOT NULL DEFAULT 'new', decided_at TEXT, key TEXT NOT NULL UNIQUE)")
+    c.execute("INSERT INTO suggestion (made_date, title, key) VALUES ('2026-12-01', 'a', 'a')")
+    c.commit(); c.close()
+    conn = suggest_store.connect(p)
+    assert conn.execute("SELECT check_only FROM suggestion").fetchone()[0] == ""
+    conn.close()

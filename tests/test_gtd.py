@@ -519,3 +519,15 @@ def test_프로젝트_안_할_일_처리는_그_프로젝트_묶음으로_남는
     fake["st"][PID]["open_todos"] = [{"id": kid, "name": "상자 사기"}]
     r = c.post("/gtd/api/act", json={"id": PID, "action": "complete", "target": kid}).json()
     assert r["action"]["grp"] == f"projects/{PID}" and r["action"]["things_id"] == kid
+
+
+def test_확인용_체크는_새_할_일에_태그를_붙인다(fake):
+    c = fake["client"]
+    c.post("/gtd/api/act", json={"id": PID, "action": "add_next", "title": "반납일 보기", "check_only": True})
+    add = [a for a in fake["calls"] if a[0] == "add"][-1]
+    assert add[add.index("--tags") + 1] == "확인용"
+    c.post("/gtd/api/act", json={"id": PID, "action": "add_next", "title": "짐 싸기"})
+    assert "--tags" not in [a for a in fake["calls"] if a[0] == "add"][-1]
+    c.post("/gtd/api/recurring", json={"op": "add", "title": "카드 결제일 보기", "check_only": True})
+    add = [a for a in fake["calls"] if a[0] == "add"][-1]
+    assert add[add.index("--tags") + 1] == "확인용"

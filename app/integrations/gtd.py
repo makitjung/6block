@@ -437,6 +437,7 @@ def claude(prompt: str, model: str, timeout: int = 150, system: str = SYSTEM) ->
 
 
 ACTIONS = ("complete", "next_action", "add_next", "set_when", "someday", "move", "trash", "skip")
+CHECK_TAG = "확인용"   # 확인만 하면 되는 할 일에 붙이는 Things 태그(회차·배지·칸 배치에서 빠진다, 2026-12-20)
 SUG_ACTIONS = ("accept", "reject")      # 6블록 제안 카드 전용
 _DATE_RE = re.compile(r"^\d{4}-\d{2}-\d{2}$")
 
@@ -461,6 +462,8 @@ def clean_rec(x, sug: bool = False) -> dict | None:
         return None
     a = x["action"]
     rec = {"action": a, "label": str(x.get("label") or "")[:24]}
+    if a in ("accept", "add_next") and isinstance(x.get("check_only"), bool):
+        rec["check_only"] = x["check_only"]     # 새로 넣는 할 일에 '확인용' 태그를 붙일지(없으면 제안의 판단을 따른다)
     if a == "accept":
         to = str(x.get("to") or "inbox")[:120]
         if to.lower() == "inbox":
