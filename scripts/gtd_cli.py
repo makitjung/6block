@@ -45,13 +45,20 @@ def call(method, path, body=None, timeout=150):
                                  headers={"Content-Type": "application/json"} if data else {})
     try:
         with urllib.request.urlopen(req, timeout=timeout) as r:
-            out = json.loads(r.read().decode() or "{}")
+            raw = r.read().decode()
+        try:
+            out = json.loads(raw or "{}")
+        except ValueError:
+            raise CliError("서버 응답을 읽지 못했습니다(JSON 아님).") from None
+        if not isinstance(out, dict):
+            raise CliError("서버 응답 모양이 이상합니다.")
     except urllib.error.HTTPError as ex:
         try:
             out = json.loads(ex.read().decode() or "{}")
         except ValueError:
             out = {}
-        raise CliError(out.get("error") or f"HTTP {ex.code}") from None
+        err = out.get("error") if isinstance(out, dict) else ""
+        raise CliError(err or f"HTTP {ex.code}") from None
     except (urllib.error.URLError, TimeoutError, OSError) as ex:
         raise CliError(f"6블록 서버에 닿지 않습니다({BASE}): {getattr(ex, 'reason', ex)}") from None
     if not out.get("ok", True):
@@ -66,7 +73,7 @@ def parse(argv):
     while i < len(argv):
         a = argv[i]
         if a in OPTS:
-            if i + 1 >= len(argv):
+            if i + 1 >= len(argv) or argv[i + 1] in OPTS or argv[i + 1] == "--json":
                 raise CliError(f"{a} 뒤에 값이 필요합니다.")
             opt[a[2:]] = argv[i + 1]
             i += 2
