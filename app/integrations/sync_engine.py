@@ -467,6 +467,13 @@ def diff(links: list[dict], things: dict[str, dict], slots: list[dict], events: 
                                          date=want_date, btag=want_tag if t["btag"] and t["btag"] != want_tag else "",
                                          slots=new_slots,
                                          inbox=t["inbox"]))
+                    else:   # Inbox 할 일이고 B 태그도 같음: Things 에 쓸 것이 없으니 장부만 새로
+                        acts.append(_act("adopt", key, t["title"], approval=False,
+                                         reason="Inbox 할 일이라 날짜는 두고, 장부 지문만 새로 적음", slots=new_slots))
+                elif t:
+                    # 양쪽이 이미 같은 모습(지난 회차에 쓰고 장부를 못 고쳤거나 사람이 양쪽을 다 옮김): 장부만 새로 적는다
+                    acts.append(_act("adopt", key, t["title"], approval=False,
+                                     reason="칸과 Things 가 이미 맞음. 장부 지문만 새로 적음", slots=new_slots))
             elif things_moved:
                 moved = dict(t)
                 first_day = max(t["date"] or today, today)

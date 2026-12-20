@@ -265,3 +265,19 @@ def test_same_btag_not_rewritten_and_no_echo(world):
     world["things"]["T1"] = task(btag="B6", d="2026-12-20")      # Things 가 바뀐 모습을 다시 읽음
     rep = _run(world, th)
     assert rep["auto"] == [] and len(th.calls) == 1
+
+
+def test_both_sides_already_agree_only_relinks(world):
+    """지난 회차에 Things 를 고쳤는데 장부를 못 고친 상태(또는 사람이 양쪽을 다 옮김): 쓰지 않고 장부만 새로, 그다음은 조용."""
+    th = sa.FakeThings()
+    world["slots"][:] = day("2026-12-19", filled={"B6/1": "보고서"}, things={"B6/1": "T1"})
+    world["sb"].__init__(world["slots"])
+    world["things"]["T1"] = task(btag="B6")
+    _run(world, th)
+    world["slots"][:] = day("2026-12-19") + day("2026-12-20", filled={"B6/2": "보고서"}, things={"B6/2": "T1"})
+    world["sb"].__init__(world["slots"])
+    world["things"]["T1"] = task(btag="B6", d="2026-12-20")
+    rep = _run(world, th)
+    assert rep["auto"] == ["adopt 보고서"] and th.calls == [] and world["sb"].calls == []
+    rep = _run(world, th)
+    assert rep["auto"] == []
