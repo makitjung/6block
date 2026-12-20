@@ -26,8 +26,7 @@ _CHAT_LOCK = threading.Lock()
 
 KIND_LABEL = {"complete": "완료", "next_action": "다음 행동", "add_next": "다음 행동 추가",
               "set_when": "날짜 지정", "someday": "Someday", "move": "이동", "trash": "삭제",
-              "skip": "넘김", "accept": "제안 → Things", "reject": "제안 안 함", "suggest": "제안 처리",
-              "recurring_done": "수시 했음", "recurring": "수시"}
+              "skip": "넘김", "accept": "제안 → Things", "reject": "제안 안 함", "suggest": "제안 처리"}
 RULE_LABEL = {"inbox": "Inbox", "stalled": "다음 행동 없는 프로젝트", "stale": "오래 묵음", "suggest": "6블록 제안",
               "today": "Today", "project": "프로젝트", "recurring": "수시"}
 # 회차에서 뺄 도서 반납 할 일: ~/dev/library-loans 가 Things Today 에 넣는 '책 반납일정'(제목 또는 그 앱이 기억한 id)
@@ -200,6 +199,59 @@ def gtd_summary():
     return {"ok": True, "today": gtd_today_count(), "suggest": len(_sug_cards())}
 
 
+@router.post("/gtd/api/recurring")
+async def gtd_recurring(request: Request):
+    """'🔁 수시' 목록 편집: add(제목·메모) · edit(id·제목·메모) · trash(id). Things 에 쓰고 그 묶음만 바로 고친다."""
+    body = await _body(request)
+    op = body.get("op")
+    title = " ".join(str(body.get("title") or "").split())[:200]
+    notes = str(body.get("notes") or "").strip()[:2000]
+    tid = str(body.get("id") or "")
+    if op not in ("add", "edit", "trash"):
+        return _err("op 는 add·edit·trash 가운데 하나입니다.")
+    if op in ("add", "edit") and (not title or title.startswith("-")):
+        return _err("제목을 적어 주세요('-' 로 시작할 수 없습니다).")
+    if op != "add" and not gtd.valid_id(tid):
+        return _err("잘못된 할 일 id")
+    from starlette.concurrency import run_in_threadpool
+    return await run_in_threadpool(_recurring_sync, op, tid, title, notes)
+
+
+def _recurring_sync(op: str, tid: str, title: str, notes: str):
+    short = re.sub(r"\s+", " ", notes)[:80]
+    with _WRITE_LOCK:
+        try:
+            if op == "add":
+                args = ["add", title, "--to", gtd.RECURRING_PROJECT] + (["--notes", notes] if notes else [])
+                new = gtd.things_cmd(*args)
+                now = int(time.time())
+                item = {"rule": "recurring", "id": new.get("id", ""), "title": title, "where": gtd.RECURRING_PROJECT,
+                        "notes": short, "cts": now, "mts": now}
+                gtd.patch_recurring(lambda L: L.append(item))
+                return {"ok": True, "item": _card(item)}
+            snap = gtd.snapshot(tid)
+            if not snap or snap.get("project") != gtd.RECURRING_PROJECT or snap.get("list") == "Trash":
+                return _err(f"'{gtd.RECURRING_PROJECT}' 의 할 일이 아닙니다(이미 지웠을 수 있습니다).", 409)
+            if op == "trash":
+                gtd.things_cmd("trash", tid)
+                gtd.patch_recurring(lambda L: L.__setitem__(slice(None), [x for x in L if x["id"] != tid]))
+                return {"ok": True}
+            if title != snap["name"]:
+                gtd.things_cmd("rename", tid, title)
+            if notes != (snap.get("notes") or "").strip():
+                gtd.things_cmd("set-notes", tid, notes)
+
+            def upd(L):
+                for x in L:
+                    if x["id"] == tid:
+                        x.update(title=title, notes=short)
+            gtd.patch_recurring(upd)
+            return {"ok": True, "item": _card({"rule": "recurring", "id": tid, "title": title,
+                                                "where": gtd.RECURRING_PROJECT, "notes": short})}
+        except GtdError as ex:
+            return _err(str(ex), 502)
+
+
 @router.get("/gtd/api/candidates")
 def gtd_candidates(force: int = 0):
     try:
@@ -221,32 +273,17 @@ def gtd_candidates(force: int = 0):
     pick = lambda g: [_card(x) for x in groups.get(g, []) if x["id"] not in done]
     projects = [_card(x, open_n=x.get("open_n", 0), open_todos=x.get("open_todos", []))
                 for x in groups.get("projects", [])]
-    recurring = _recurring_cards(groups.get("recurring", []))
+    recurring = [_card(x) for x in groups.get("recurring", [])]     # Things 순서 그대로
     sug = _sug_cards()
     counts = {"inbox": len(groups.get("inbox", [])), "projects": len(projects),
               "recurring": len(recurring), "suggest": len(sug)}
     with get_conn() as conn:
         done_list = [_action_row(r) for r in conn.execute(
             "SELECT * FROM gtd_action WHERE day = ? AND undone_at IS NULL ORDER BY id", (today,))]
-    return {"ok": True, "source": data["source"], "at": data["at"], "daily": daily, "done_list": done_list,
+    return {"ok": True, "source": data["source"], "at": data["at"], "age": data.get("age", 0),
+            "daily": daily, "done_list": done_list,
             "suggest": sug, "inbox": pick("inbox"), "projects": projects, "recurring": recurring,
             "counts": counts, "done_today": len(done)}
-
-
-def _recurring_cards(items: list[dict]) -> list[dict]:
-    """'🔁 수시' 할 일: 마지막으로 '했음'을 적은 날이 오래된 순(한 번도 안 한 것이 맨 앞)."""
-    with get_conn() as conn:
-        last = {r["things_id"]: r["d"] for r in conn.execute(
-            "SELECT things_id, MAX(day) AS d FROM gtd_action WHERE action = 'recurring_done' "
-            "AND undone_at IS NULL GROUP BY things_id")}
-    today = gtd.now_kst().date()
-    out = []
-    for x in items:
-        d = last.get(x["id"], "")
-        days = (today - date.fromisoformat(d)).days if d else None
-        out.append(_card(x, last_done=d, since=days))
-    out.sort(key=lambda c: (c["last_done"] != "", c["last_done"]))
-    return out
 
 
 def _chat_rows(conn, tid: str) -> list[dict]:
@@ -477,11 +514,6 @@ def _apply(rec: dict, tid: str, snap: dict) -> tuple[str, dict]:
     if a == "trash":
         gtd.things_cmd("trash", tid)
         return "Things 휴지통으로", undo
-    if a == "recurring_done":
-        # 반복해서 하는 일이라 Things 에서는 완료하지 않고 했다는 기록만 남긴다
-        if snap.get("project") != gtd.RECURRING_PROJECT:
-            raise GtdError(f"'{gtd.RECURRING_PROJECT}' 프로젝트의 할 일만 '했음'으로 적을 수 있습니다.")
-        return "오늘 했음(Things 는 그대로)", undo
     return "이번엔 넘어감", undo     # skip: Things 는 그대로(정기 회차면 오후로 이월된다)
 
 
@@ -537,7 +569,7 @@ def _revert_main(a: str, tid: str, undo: dict):
                 raise GtdError("새로 만든 할 일을 그 뒤 Things 에서 손대 지우지 않았습니다.")
             gtd.things_cmd("trash", undo["new_id"])
             return
-        if a in ("skip", "recurring_done"):
+        if a == "skip":
             return
         gtd.things_cmd("move", tid, undo["old_loc"])
         done.append("위치")
@@ -610,7 +642,7 @@ def _act_sync(tid: str, rec: dict, rule: str, summary: str, parent: str = "", so
             return _err(str(ex), 502)
         # 상담을 거친 처리만 요약이 온다. 휴지통·넘김은 Things 메모를 건드리지 않는다
         note_err = (_add_note(tid, snap, summary, undo)
-                    if summary and rec["action"] not in ("trash", "skip", "recurring_done") else "")
+                    if summary and rec["action"] not in ("trash", "skip") else "")
         try:
             with get_conn() as conn:
                 row = _record(conn, tid, snap, rec, detail, summary, rule, undo, source, grp)
@@ -778,7 +810,7 @@ def gtd_undo(aid: int):
             except Exception as ex:
                 return _err(f"되돌리지 못했습니다({type(ex).__name__}).", 500)
         # 처리 뒤 Things 에서 제목을 손댔으면 덮어쓰지 않는다(Codex 검토 5)
-        if a not in ("complete", "add_next", "skip", "trash", "recurring_done", *gtd.SUG_ACTIONS):
+        if a not in ("complete", "add_next", "skip", "trash", *gtd.SUG_ACTIONS):
             try:
                 cur = gtd.snapshot(tid)
             except GtdError as ex:
@@ -844,7 +876,7 @@ def sync_logbook(force: bool = False) -> dict:
         return _log_state
 
 
-STAT_KINDS = ("complete", "next_action", "set_when", "someday", "move", "trash", "suggest", "recurring")
+STAT_KINDS = ("complete", "next_action", "set_when", "someday", "move", "trash", "suggest")
 
 
 def _monday(d: date) -> date:
@@ -868,8 +900,7 @@ def gtd_stats(weeks: int = 12, refresh: int = 0):
         for r in conn.execute("SELECT day, action FROM gtd_action WHERE undone_at IS NULL AND day >= ? "
                               "AND action NOT IN ('complete', 'skip')", (first.isoformat(),)):
             d = date.fromisoformat(r["day"])
-            k = {"add_next": "next_action", "accept": "suggest", "reject": "suggest",
-                 "recurring_done": "recurring"}.get(r["action"], r["action"])
+            k = {"add_next": "next_action", "accept": "suggest", "reject": "suggest"}.get(r["action"], r["action"])
             wk[_monday(d).isoformat()][k] += 1
             by_wd[d.weekday()] += 1
         snaps = [dict(r) for r in conn.execute(
@@ -889,8 +920,7 @@ def gtd_stats(weeks: int = 12, refresh: int = 0):
 
 HIST_KINDS = {"all": None, "complete": ("complete",), "next_action": ("next_action", "add_next"),
               "set_when": ("set_when",), "someday": ("someday",), "move": ("move",),
-              "trash": ("trash",), "skip": ("skip",), "suggest": ("accept", "reject"),
-              "recurring": ("recurring_done",)}
+              "trash": ("trash",), "skip": ("skip",), "suggest": ("accept", "reject")}
 
 
 @router.get("/gtd/api/history")

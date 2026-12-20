@@ -40,6 +40,8 @@ def fake(monkeypatch, client):
             it["name"] = args[2]
         elif op == "set-notes":
             it["notes"] = args[2]
+        elif op == "trash" and it:
+            it["list"] = "Trash"
         elif op == "move":
             k, _, v = args[2].partition(":")
             it.update(list=v if k == "list" else None, project=v if k == "project" else None,
@@ -351,21 +353,55 @@ def test_메모를_고쳐_되돌리기에서_남기면_알려_준다(fake):
 
 
 
-def test_수시는_했음만_적고_오래_안_한_순이며_Things_는_그대로(fake):
+def test_수시는_Things_순서대로_보이고_했음_처리는_없다(fake):
+    c = fake["client"]
+    rec = c.get("/gtd/api/candidates").json()["recurring"]
+    assert [x["id"] for x in rec] == [f"ReCu{i:08d}" for i in range(3)] and "last_done" not in rec[0]
+    assert c.post("/gtd/api/act", json={"id": "ReCu00000001", "action": "recurring_done"}).status_code == 400
+    assert "recurring" not in c.get("/gtd/api/stats").json()["kinds"]
+
+
+def test_수시_목록을_추가_고치기_삭제한다(fake):
     c = fake["client"]
     rid = "ReCu00000001"
-    fake["st"][rid] = {"ok": True, "id": rid, "kind": "todo", "name": "수시 1", "notes": "", "status": "open",
+    fake["st"][rid] = {"ok": True, "id": rid, "kind": "todo", "name": "글감정리", "notes": "옛 메모", "status": "open",
                        "tags": "", "project": "🔁 수시", "area": None, "list": "Someday"}
-    r = c.post("/gtd/api/act", json={"id": rid, "action": "recurring_done", "summary": "글감 두 개 정리"}).json()
-    assert r["ok"] and fake["calls"] == []          # Things 완료·메모 쓰기 없음
-    rec = c.get("/gtd/api/candidates").json()["recurring"]
-    assert rec[-1]["id"] == rid and rec[-1]["since"] == 0 and rec[0]["last_done"] == ""
-    assert c.get("/gtd/api/stats").json()["weeks"][-1]["recurring"] == 1
-    assert c.get("/gtd/api/history?kind=recurring").json()["items"][0]["summary"] == "글감 두 개 정리"
-    assert c.post(f"/gtd/api/undo/{r['action']['id']}").json()["ok"]
-    assert c.get("/gtd/api/candidates").json()["recurring"][-1]["last_done"] == ""
-    # 수시 프로젝트가 아닌 할 일에는 쓸 수 없다
-    assert c.post("/gtd/api/act", json={"id": TID, "action": "recurring_done"}).status_code == 502
+    r = c.post("/gtd/api/recurring", json={"op": "add", "title": "  영어 듣기 ", "notes": "출퇴근"}).json()
+    assert r["ok"] and r["item"]["title"] == "영어 듣기"
+    assert fake["calls"][-1] == ("add", "영어 듣기", "--to", "🔁 수시", "--notes", "출퇴근")
+    r = c.post("/gtd/api/recurring", json={"op": "edit", "id": rid, "title": "글감 정리", "notes": "옛 메모"}).json()
+    assert r["ok"] and ("rename", rid, "글감 정리") in fake["calls"]
+    assert not any(x[0] == "set-notes" for x in fake["calls"])       # 메모가 그대로면 쓰지 않는다
+    assert c.post("/gtd/api/recurring", json={"op": "trash", "id": rid}).json()["ok"]
+    assert fake["calls"][-1] == ("trash", rid)
+    # 수시가 아닌 할 일, 빈 제목, '-' 로 시작하는 제목, 모르는 op 는 거절
+    assert c.post("/gtd/api/recurring", json={"op": "trash", "id": TID}).status_code == 409
+    assert c.post("/gtd/api/recurring", json={"op": "add", "title": " "}).status_code == 400
+    assert c.post("/gtd/api/recurring", json={"op": "add", "title": "--to x"}).status_code == 400
+    assert c.post("/gtd/api/recurring", json={"op": "done", "id": rid}).status_code == 400
+
+
+def test_후보는_마지막_자료를_바로_주고_force_일_때만_새로_읽는다(monkeypatch, real_stubbed, fresh_db):
+    n = {"pick": 0}
+
+    def pick():
+        n["pick"] += 1
+        return {"inbox": [{"id": "A" * 22}], "stalled": [], "stale": []}, "db"
+    monkeypatch.setattr(gtd, "_load_pick", pick)
+    monkeypatch.setattr(gtd, "_load_extra", lambda: {"today": [], "projects": [], "recurring": [
+        {"rule": "recurring", "id": "R" * 22, "title": "글감", "where": "🔁 수시", "notes": "", "cts": 0, "mts": 0}]})
+    monkeypatch.setattr(gtd, "_cand_cache", {"at": 0.0, "data": None})
+    real = real_stubbed["gtd.candidates"]
+    assert real()["age"] == 0 and n["pick"] == 1          # 처음 한 번은 읽는다
+    assert real()["age"] <= 1 and n["pick"] == 1          # 다음은 읽지 않고 바로
+    gtd.drop_cache()
+    assert real()["age"] > 600 and n["pick"] == 1         # Things 에 쓴 뒤엔 '오래됨' 표시만(화면이 뒤에서 force)
+    gtd.patch_recurring(lambda L: L.append({"id": "N" * 22, "title": "새 일"}))
+    assert [x["id"] for x in real()["groups"]["recurring"]] == ["R" * 22, "N" * 22]
+    # 서버를 다시 켜도 파일에서 바로 보인다
+    monkeypatch.setattr(gtd, "_cand_cache", {"at": 0.0, "data": None})
+    assert len(real()["groups"]["recurring"]) == 2 and n["pick"] == 1
+    assert real(force=True)["age"] == 0 and n["pick"] == 2
 
 
 def test_도서_반납은_앱이_기억한_id_로도_뺀다(fake, monkeypatch):

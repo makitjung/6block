@@ -10,7 +10,8 @@ GTD 탭에서 한 것과 같고, 처리 내역에는 '대화'(source=chat)로 �
   gtd_cli.py summary [--json]                                             오늘 회차 남은 수·새 제안 수(가벼움)
 
 처리: complete(완료) next_action(다음행동, --title) add_next(추가, --title [--date]) set_when(날짜, --date)
-     someday(언젠가) move(이동, --to list:|project:|area:) trash(삭제) skip(넘김) recurring_done(했음, 수시만)
+     someday(언젠가) move(이동, --to list:|project:|area:) trash(삭제) skip(넘김)
+     수시('🔁 수시')는 보기만 한다(편집은 GTD 탭 수시 묶음에서)
      제안(sg…)은 accept(수락, [--to inbox|project:|area:] [--title] [--date]) reject(거절)
 프로젝트의 남은 할 일은 act <프로젝트id> <처리> --target <할일id>, 프로젝트에 새 할 일은 act <프로젝트id> add_next.
 """
@@ -30,7 +31,7 @@ GROUPS = {"회차": "daily", "daily": "daily", "today": "daily",
 ORDER = ("daily", "suggest", "inbox", "projects", "recurring")
 NAME = {"daily": "회차", "suggest": "제안", "inbox": "Inbox", "projects": "프로젝트", "recurring": "수시"}
 ACTIONS = {"완료": "complete", "다음행동": "next_action", "추가": "add_next", "날짜": "set_when",
-           "언젠가": "someday", "이동": "move", "삭제": "trash", "넘김": "skip", "했음": "recurring_done",
+           "언젠가": "someday", "이동": "move", "삭제": "trash", "넘김": "skip",
            "수락": "accept", "거절": "reject"}
 OPTS = ("--title", "--date", "--to", "--target", "--summary", "--rule", "--group")
 
@@ -87,7 +88,11 @@ def parse(argv):
 
 
 def candidates(force=False):
-    return call("GET", "/gtd/api/candidates" + ("?force=1" if force else ""))
+    """서버가 둔 마지막 자료를 받고, 10분이 넘었으면 Things 에서 새로 읽어 받는다(탭과 같은 기준)."""
+    d = call("GET", "/gtd/api/candidates" + ("?force=1" if force else ""))
+    if not force and d.get("age", 0) > 600:
+        d = call("GET", "/gtd/api/candidates?force=1")
+    return d
 
 
 def _line(c, g):
@@ -96,8 +101,7 @@ def _line(c, g):
         n = c.get("open_n", 0)
         bits.append(f"남은 할 일 {n}" if n else "다음 행동 없음")
     elif g == "recurring":
-        s = c.get("since")
-        bits.append("한 번도 안 함" if s is None else f"마지막 {c.get('last_done')} ({s}일 전)")
+        pass
     else:
         bits.append(c.get("where") or "")
         bits.append(f"{c.get('age', 0)}일째")

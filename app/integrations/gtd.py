@@ -41,9 +41,27 @@ def now_kst() -> datetime:
 # ---------------------------------------------------------------------------
 # 후보 읽기
 # ---------------------------------------------------------------------------
+# 후보는 Things 를 읽는 데 3~5초 걸린다. 마지막으로 읽은 것을 메모리와 파일에 두고 바로 돌려주며,
+# 새로 읽기는 force 일 때만 한다(화면은 age 가 CAND_MAX_AGE 를 넘으면 뒤에서 force 로 다시 부른다).
 _cand_cache = {"at": 0.0, "data": None}
 _cand_lock = threading.Lock()
-CAND_TTL = 60
+CAND_MAX_AGE = 600
+
+
+def _cand_file() -> Path:
+    from app import config
+    return Path(config.DB_PATH).parent / "gtd_candidates.json"
+
+
+def _save_cand():
+    c = _cand_cache
+    try:
+        f = _cand_file()
+        tmp = f.with_suffix(".tmp")
+        tmp.write_text(json.dumps({"ts": c["at"], "data": c["data"]}, ensure_ascii=False), encoding="utf-8")
+        os.replace(tmp, f)
+    except OSError:
+        pass        # 파일은 다시 켰을 때 빨리 보이려는 것뿐이라 못 써도 넘어간다
 
 
 def _load_pick():
@@ -81,7 +99,7 @@ function run(argv) {
 }'''
 REAL_PROJECT_AREAS = ("📆 Project",)
 SKIP_PROJECTS = ("Templates",)
-RECURRING_PROJECT = "🔁 수시"     # 시간 날 때 하는 반복 일(글감정리 등). 완료하지 않고 '했음'만 적는다
+RECURRING_PROJECT = "🔁 수시"     # 시간 날 때 수시로 할 작업 목록. GTD 탭에서 보고 추가·고치기·삭제만 한다
 
 
 def _load_extra() -> dict:
@@ -102,11 +120,18 @@ def _load_extra() -> dict:
 
 
 def candidates(force: bool = False) -> dict:
-    """{'groups': {inbox, stalled, stale, today, projects, recurring}, 'source': 'db'|'jxa', 'at': 시각}. 60초 캐시."""
+    """{'groups': {inbox, stalled, stale, today, projects, recurring}, 'source', 'at': 시각, 'age': 초}.
+    force 가 아니면 마지막으로 읽은 것(메모리 → 파일)을 바로 준다. 한 번도 읽은 적이 없을 때만 지금 읽는다."""
     with _cand_lock:
         c = _cand_cache
-        if not force and c["data"] and time.time() - c["at"] < CAND_TTL:
-            return c["data"]
+        if not force and not c["data"]:
+            try:
+                saved = json.loads(_cand_file().read_text(encoding="utf-8"))
+                c.update(at=float(saved["ts"]), data=saved["data"])
+            except (OSError, ValueError, KeyError, TypeError):
+                pass
+        if not force and c["data"]:
+            return dict(c["data"], age=int(time.time() - c["at"]))
         try:
             groups, src = _load_pick()
         except SystemExit as ex:      # gtd_pick 의 JXA 실패는 SystemExit(JSON) 로 온다
@@ -115,13 +140,24 @@ def candidates(force: bool = False) -> dict:
             raise GtdError(f"Things 를 읽지 못했습니다: {type(ex).__name__} {str(ex)[:160]}") from None
         groups = dict(groups)
         groups.update(_load_extra())
-        data = {"groups": groups, "source": src, "at": now_kst().strftime("%H:%M")}
+        data = {"groups": groups, "source": src, "at": now_kst().strftime("%m/%d %H:%M")}
         c.update(at=time.time(), data=data)
-        return data
+        _save_cand()
+        return dict(data, age=0)
 
 
 def drop_cache():
+    """Things 에 쓴 뒤: 자료는 그대로 두고 '오래됨'으로만 표시한다(다음 화면이 뒤에서 새로 읽는다)."""
     _cand_cache["at"] = 0.0
+
+
+def patch_recurring(fn) -> None:
+    """'🔁 수시' 목록을 편집한 뒤 그 묶음만 바로 고친다(Things 를 다시 읽지 않고). 시각은 그대로 둔다."""
+    with _cand_lock:
+        c = _cand_cache
+        if c["data"]:
+            fn(c["data"]["groups"].setdefault("recurring", []))
+            _save_cand()
 
 
 # ---------------------------------------------------------------------------
@@ -338,7 +374,6 @@ action 과 필요한 값:
   move         to                            "project:이름" "area:이름" "list:Anytime" 등. 위임은 "project:대기중", 참고자료는 "area:3. Resource"
   trash                                      버린다(Things 휴지통, 되살릴 수 있음)
   skip                                       이번에는 넘어간다
-  recurring_done                             ('🔁 수시' 할 일일 때만) 오늘 했다고 적는다. Things 에서 완료하지 않는다
 """
 
 SYSTEM_SUGGEST = """너는 매킷의 GTD 할 일 상담역이다. 6블록 제안 엔진이 매킷의 기록(캘린더·Things·장기표·Record 등)을 보고
@@ -400,7 +435,7 @@ def claude(prompt: str, model: str, timeout: int = 150, system: str = SYSTEM) ->
     return r.stdout.strip()
 
 
-ACTIONS = ("complete", "next_action", "add_next", "set_when", "someday", "move", "trash", "skip", "recurring_done")
+ACTIONS = ("complete", "next_action", "add_next", "set_when", "someday", "move", "trash", "skip")
 SUG_ACTIONS = ("accept", "reject")      # 6블록 제안 카드 전용
 _DATE_RE = re.compile(r"^\d{4}-\d{2}-\d{2}$")
 
