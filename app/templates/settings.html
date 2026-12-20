@@ -82,6 +82,14 @@
                     </select>
                 </label>
                 <label class="set-field">
+                    <span class="set-label">할 일 제안 모델 <span class="set-sub">매일 05:30 GTD '제안' 을 만드는 AI · Gemini 가 실패하면 Claude 로 대신합니다</span></span>
+                    <select data-key="suggest_model">
+                        {% for m, l in [('gemini-3.8-flash', 'Gemini 3.8 Flash (추천)'), ('gemini-flash-latest', 'Gemini Flash 최신 별칭'), ('gemini-3.5-flash', 'Gemini 3.5 Flash'), ('claude-sonnet', 'Claude Sonnet (구독 한도)')] %}
+                        <option value="{{ m }}" {% if settings.suggest_model == m %}selected{% endif %}>{{ l }}</option>
+                        {% endfor %}
+                    </select>
+                </label>
+                <label class="set-field">
                     <span class="set-label">고결감 탭 표시 <span class="set-sub">끄면 메뉴에서만 숨깁니다 · 기록과 /reflect 주소는 그대로</span></span>
                     <select data-key="show_reflect_tab">
                         <option value="1" {% if settings.show_reflect_tab == '1' %}selected{% endif %}>켬</option>

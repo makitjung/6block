@@ -29,10 +29,10 @@
     <section class="card gtd-list" aria-label="후보">
         <div class="gtd-seg" role="tablist" aria-label="후보 묶음">
             <button type="button" role="tab" data-g="daily" aria-selected="true">회차 <b data-c="daily"></b></button>
-            <button type="button" role="tab" data-g="inbox" aria-selected="false">Inbox <b data-c="inbox"></b></button>
-            <button type="button" role="tab" data-g="stalled" aria-selected="false">프로젝트 <b data-c="stalled"></b></button>
-            <button type="button" role="tab" data-g="stale" aria-selected="false">묵은 일 <b data-c="stale"></b></button>
             <button type="button" role="tab" data-g="suggest" aria-selected="false">제안 <b data-c="suggest"></b></button>
+            <button type="button" role="tab" data-g="inbox" aria-selected="false">Inbox <b data-c="inbox"></b></button>
+            <button type="button" role="tab" data-g="projects" aria-selected="false">프로젝트 <b data-c="projects"></b></button>
+            <button type="button" role="tab" data-g="recurring" aria-selected="false">수시 <b data-c="recurring"></b></button>
         </div>
         {% set sy_n = sync_new_count() %}<a class="gtd-sync" id="gtd-sync" href="/sync" hidden>6블록 칸 배치 승인함{% if sy_n %} · 기다리는 제안 {{ sy_n }}건{% endif %} →</a>
         <div class="gtd-cards" id="gtd-cards" aria-live="polite">
@@ -45,15 +45,19 @@
         <header class="gtd-ph">
             <button type="button" class="gtd-back" id="gtd-back" aria-label="목록으로">←</button>
             <div class="gtd-ph-main">
+                <button type="button" class="gtd-parent" id="gtd-parent" hidden></button>
                 <h2 class="gtd-ph-title" id="gtd-ph-title"></h2>
                 <div class="gtd-ph-meta" id="gtd-ph-meta"></div>
             </div>
             <a class="ghost-btn gtd-open" id="gtd-open" href="#" title="Things 에서 열기">Things</a>
         </header>
+        <div class="gtd-reason" id="gtd-reason" hidden><div class="gtd-reason-h">제안 근거</div><div id="gtd-reason-body"></div></div>
+        <div class="gtd-ptodos" id="gtd-ptodos" hidden></div>
         <details class="gtd-notes" id="gtd-notes" hidden><summary>메모</summary><div id="gtd-notes-body"></div></details>
         <div class="gtd-thread" id="gtd-thread" aria-live="polite"></div>
         <div class="gtd-recs" id="gtd-recs"></div>
         <div class="gtd-quick" id="gtd-quick" aria-label="직접 처리">
+            <button type="button" data-q="recurring_done" hidden>했음</button>
             <button type="button" data-q="complete">완료</button>
             <button type="button" data-q="next_action">다음 행동…</button>
             <button type="button" data-q="set_when">날짜…</button>
@@ -121,6 +125,7 @@
             <button type="button" data-k="move" aria-pressed="false">이동</button>
             <button type="button" data-k="trash" aria-pressed="false">삭제</button>
             <button type="button" data-k="skip" aria-pressed="false">넘김</button>
+            <button type="button" data-k="recurring" aria-pressed="false">수시</button>
             <button type="button" data-k="suggest" aria-pressed="false">제안</button>
         </div>
     </div>
@@ -136,10 +141,10 @@
 
 <style>
 .viz-root, .gtd-main, .gtd-hist {
-    --s1: #257de0; --s2: #f47230; --s3: #00b894; --s4: #f2a600; --s5: #ee7fac; --s6: #008a17; --s7: #6a4ce2;
+    --s1: #257de0; --s2: #f47230; --s3: #00b894; --s4: #f2a600; --s5: #ee7fac; --s6: #008a17; --s7: #6a4ce2; --s8: #ec4647;
 }
 :root[data-theme="dark"] .viz-root, :root[data-theme="dark"] .gtd-main, :root[data-theme="dark"] .gtd-hist {
-    --s1: #338ced; --s2: #e76624; --s3: #00a888; --s4: #d28e05; --s5: #e24d8b; --s6: #0aac23; --s7: #9887ef;
+    --s1: #338ced; --s2: #e76624; --s3: #00a888; --s4: #d28e05; --s5: #e24d8b; --s6: #0aac23; --s7: #9887ef; --s8: #eb6263;
 }
 .gtd-hero { display: flex; justify-content: space-between; align-items: center; gap: 12px; flex-wrap: wrap; }
 .gtd-hero-actions { flex-wrap: wrap; }
@@ -213,6 +218,17 @@
 .gtd-quick button[data-q="trash"], .gtd-quick button[data-sq="reject"] { color: var(--danger); }
 .gtd-quick button[data-sq="accept"] { color: var(--accent); border-color: var(--accent); font-weight: 600; }
 .gtd-quick[hidden] { display: none; }
+.gtd-reason { background: var(--accent-soft); border-left: 4px solid var(--accent); border-radius: var(--r-md); padding: 10px 12px; color: var(--text); font-size: 15px; line-height: 1.55; white-space: pre-wrap; word-break: keep-all; overflow-wrap: anywhere; }
+.gtd-reason[hidden], .gtd-ptodos[hidden], .gtd-parent[hidden] { display: none; }
+.gtd-reason-h { font-size: 12px; font-weight: 600; color: var(--accent); margin-bottom: 3px; white-space: normal; }
+.gtd-ptodos { display: flex; flex-direction: column; gap: 4px; max-height: 220px; overflow-y: auto; background: var(--surface-2); border-radius: var(--r-md); padding: 8px; }
+.gtd-pt-h { font-size: 12px; color: var(--text-muted); padding: 0 2px 2px; }
+.gtd-pt { text-align: left; font: inherit; font-size: 13.5px; color: var(--text); background: var(--surface); border: 1px solid var(--border); border-radius: var(--r-sm); padding: 7px 10px; cursor: pointer; min-height: 36px; }
+.gtd-pt:hover { background: var(--surface-hover); border-color: var(--accent); }
+.gtd-parent { font: inherit; font-size: 12.5px; color: var(--accent); background: none; border: 0; padding: 0 0 2px; cursor: pointer; text-align: left; }
+.gtd-sdhead { font-size: 12.5px; color: var(--text-muted); padding: 0 2px 4px; margin: 0; }
+.gtd-quick button[data-q="recurring_done"] { color: var(--accent); border-color: var(--accent); font-weight: 600; }
+.gtd-quick button[hidden] { display: none; }
 .gtd-sum { display: flex; flex-direction: column; gap: 4px; font-size: 12px; color: var(--text-muted); }
 .gtd-sum textarea { font: inherit; font-size: 13.5px; color: var(--text); background: var(--surface); border: 1px solid var(--border); border-radius: var(--r-sm); padding: 6px 9px; resize: vertical; min-height: 40px; }
 .gtd-sum textarea:focus { outline: 2px solid var(--border-focus); outline-offset: -1px; }

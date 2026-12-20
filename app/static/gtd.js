@@ -5,14 +5,14 @@
     const $$ = (s, el) => Array.from((el || document).querySelectorAll(s));
     const esc = (s) => String(s == null ? '' : s).replace(/[&<>"']/g, (c) => (
         { '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
-    const KINDS = ['complete', 'next_action', 'set_when', 'someday', 'move', 'trash', 'suggest'];
+    const KINDS = ['complete', 'next_action', 'set_when', 'someday', 'move', 'trash', 'suggest', 'recurring'];
     const KIND_LABEL = { complete: '완료', next_action: '다음 행동', add_next: '다음 행동 추가', set_when: '날짜 지정',
         someday: 'Someday', move: '이동', trash: '삭제', skip: '넘김',
-        suggest: '제안 처리', accept: 'Things에 넣기', reject: '안 함' };
+        suggest: '제안 처리', accept: 'Things에 넣기', reject: '안 함', recurring: '수시', recurring_done: '수시 했음' };
     const KIND_COLOR = { complete: 'var(--s1)', next_action: 'var(--s2)', add_next: 'var(--s2)', set_when: 'var(--s3)',
         someday: 'var(--s4)', move: 'var(--s5)', trash: 'var(--s6)', skip: 'var(--border-strong)',
-        suggest: 'var(--s7)', accept: 'var(--s7)', reject: 'var(--s7)' };
-    const GROUPS = ['daily', 'inbox', 'stalled', 'stale', 'suggest'];
+        suggest: 'var(--s7)', accept: 'var(--s7)', reject: 'var(--s7)', recurring: 'var(--s8)', recurring_done: 'var(--s8)' };
+    const GROUPS = ['daily', 'suggest', 'inbox', 'projects', 'recurring'];
     const isSug = (x) => !!x && /^sg\d+$/.test(x.id || '');
     const urlGroup = new URLSearchParams(location.search).get('g');
     const S = { data: null, group: GROUPS.includes(urlGroup) ? urlGroup : 'daily', cur: null, item: null, pa: null, busy: false,
@@ -56,8 +56,9 @@
         S.data = d;
         const openDaily = d.daily.filter((x) => x.state === 'open').length;
         const cnt = { daily: d.daily.length ? `${openDaily}/${d.daily.length}` : '0',
-            inbox: d.counts.inbox, stalled: d.counts.stalled, stale: d.counts.stale, suggest: d.counts.suggest || 0 };
+            inbox: d.counts.inbox, projects: d.counts.projects, recurring: d.counts.recurring, suggest: d.counts.suggest || 0 };
         GROUPS.forEach((g) => { const b = $(`[data-c="${g}"]`); if (b) b.textContent = cnt[g]; });
+        updateBadge();
         $('[data-k="inbox"]', $('#gtd-tiles')).textContent = d.counts.inbox;
         if (!d.daily.length && S.group === 'daily' && !renderCards._touched) S.group = 'inbox';
         if (urlGroup && !renderCards._touched) renderCards._touched = true;
@@ -86,15 +87,32 @@
         </div>`;
     }
 
+    function recCardHTML(x) {
+        const last = x.last_done ? (x.since ? `${x.since}일 전에 함` : '오늘 함') : '아직 기록 없음';
+        return `<div class="gtd-sugw${x.state === 'done' ? ' is-done' : ''}">
+            <button type="button" class="gtd-cardi${x.state === 'done' ? ' is-done' : ''}" data-id="${esc(x.id)}"
+            aria-current="${S.cur && S.cur.id === x.id ? 'true' : 'false'}">
+            <div class="gtd-ct">${esc(x.title)}</div>
+            <div class="gtd-cm"><span class="gtd-pill${x.since == null || x.since >= 14 ? ' is-old' : ''}">${last}</span></div>
+            ${x.notes ? `<div class="gtd-cn">${esc(x.notes)}</div>` : ''}
+            </button>
+            ${x.state === 'done' ? '' : `<div class="gtd-sug-acts">
+                <button type="button" data-sa="recurring_done" data-id="${esc(x.id)}">했음</button></div>`}
+        </div>`;
+    }
+
     function cardHTML(x) {
         if (isSug(x)) return sugCardHTML(x);
+        if (x.rule === 'recurring') return recCardHTML(x);
         const old = x.age >= 30 ? ' is-old' : '';
         const slot = x.slot ? `<span class="gtd-pill">${x.slot === 'am' ? '아침' : '오후'} 회차</span>` : '';
         const done = x.state === 'done' ? `<span class="gtd-pill">${esc(x.done_label)}</span>` : '';
         return `<button type="button" class="gtd-cardi${x.state === 'done' ? ' is-done' : ''}" data-id="${esc(x.id)}"
             aria-current="${S.cur && S.cur.id === x.id ? 'true' : 'false'}">
             <div class="gtd-ct">${esc(x.title)}</div>
-            <div class="gtd-cm">${slot}${done}<span>${esc(x.where)}</span><span class="gtd-pill${old}">${x.age}일째</span>${x.rule_label && S.group === 'daily' ? `<span>${esc(x.rule_label)}</span>` : ''}</div>
+            <div class="gtd-cm">${slot}${done}<span>${esc(x.where)}</span>${x.rule === 'project'
+                ? `<span class="gtd-pill${x.open_n ? '' : ' is-old'}">${x.open_n ? '남은 할 일 ' + x.open_n : '다음 행동 없음'}</span>`
+                : `<span class="gtd-pill${old}">${x.age}일째</span>`}${x.rule_label && S.group === 'daily' ? `<span>${esc(x.rule_label)}</span>` : ''}</div>
             ${x.notes ? `<div class="gtd-cn">${esc(x.notes)}</div>` : ''}
         </button>`;
     }
@@ -106,15 +124,15 @@
         const items = listOf(S.group);
         const box = $('#gtd-cards');
         if (!items.length) {
-            const msg = { daily: '오늘 정기 회차 후보가 없습니다(매일 8:30·13:30에 3건씩 뽑습니다).',
-                inbox: 'Inbox 가 비었습니다.', stalled: '다음 행동 없는 프로젝트가 없습니다.', stale: '오래 묵은 일이 없습니다.',
+            const msg = { daily: '오늘 회차 항목과 Things Today 가 비었습니다(도서 반납은 뺍니다).',
+                inbox: 'Inbox 가 비었습니다.', projects: '진행 중인 프로젝트가 없습니다.', recurring: "Things '🔁 수시' 프로젝트에 할 일이 없습니다.",
                 suggest: '새 제안이 없습니다(매일 05:30 에 기록을 보고 만듭니다).' }[S.group];
             box.innerHTML = `<p class="gtd-empty">${msg}</p>`;
             return;
         }
-        box.innerHTML = items.map(cardHTML).join('') +
-            (S.group === 'stale' && S.data.counts.stale > items.length
-                ? `<p class="gtd-empty">오래된 순 ${items.length}건만 보입니다(전체 ${S.data.counts.stale}건).</p>` : '');
+        const head = S.group === 'recurring'
+            ? '<p class="gtd-sdhead">시간 날 때 하는 반복 일 · 오래 안 한 순 · \'했음\'은 Things 에서 완료하지 않고 기록만 남깁니다</p>' : '';
+        box.innerHTML = head + items.map(cardHTML).join('');
     }
 
     function findCard(id) {
@@ -140,6 +158,7 @@
         closeQ();
         const sug = isSug(card);
         $('#gtd-quick').hidden = sug;
+        $('[data-q="recurring_done"]').hidden = card.rule !== 'recurring';
         $('#gtd-squick').hidden = !sug;
         $('#gtd-open').hidden = sug;
         $('#gtd-ph-title').textContent = card.title;
@@ -147,6 +166,10 @@
             (card.rule_label ? `<span>${esc(card.rule_label)}</span>` : '');
         $('#gtd-open').href = 'things:///show?id=' + encodeURIComponent(card.id);
         $('#gtd-notes').hidden = true;
+        $('#gtd-reason').hidden = true;
+        $('#gtd-ptodos').hidden = true;
+        $('#gtd-parent').hidden = !card.parent;
+        if (card.parent) $('#gtd-parent').textContent = '← ' + card.parent.title;
         $('#gtd-recs').innerHTML = '';
         $('#gtd-thread').innerHTML = '<div class="gtd-think"><span class="gtd-dots"><i></i><i></i><i></i></span>Things 에서 읽는 중…</div>';
         const d = await api('/gtd/api/item/' + encodeURIComponent(card.id));
@@ -166,10 +189,10 @@
             if (it.when_hint) meta.push(`<span class="gtd-pill">언제쯤 ${esc(it.when_hint)}</span>`);
             if (it.status !== 'new') meta.push(`<span class="gtd-pill">${it.status === 'accepted' ? '넣음' : '안 함'}</span>`);
             $('#gtd-ph-meta').innerHTML = meta.join('');
+            // 근거는 제목 바로 아래 강조 칸에 줄바꿈 그대로(무슨 내용인지 바로 보이게)
             if (it.notes && it.notes.trim()) {
-                $('#gtd-notes').hidden = false;
-                $('#gtd-notes').open = true;
-                $('#gtd-notes-body').textContent = it.notes;
+                $('#gtd-reason').hidden = false;
+                $('#gtd-reason-body').textContent = it.notes;
             }
             renderThread(d.chat, null, d.actions);
             return;
@@ -184,7 +207,23 @@
             $('#gtd-notes').hidden = false;
             $('#gtd-notes-body').textContent = it.notes;
         }
+        if (it.kind === 'project') renderProjTodos(card, it.open_todos || []);
+        $('[data-q="next_action"]').textContent = it.kind === 'project' ? '할 일 추가…' : '다음 행동…';
         renderThread(d.chat, null, d.actions);
+    }
+
+    // 프로젝트 상담: 남은 할 일을 보여 주고, 누르면 그 할 일을 따로 열어 처리한다(돌아오면 프로젝트로)
+    function renderProjTodos(card, todos) {
+        const box = $('#gtd-ptodos');
+        box.hidden = false;
+        box.innerHTML = `<div class="gtd-pt-h">남은 할 일 ${todos.length}건${todos.length ? ' · 눌러서 하나씩 처리' : ' · 아래 \'할 일 추가…\' 로 다음 행동을 넣으세요'}</div>` +
+            todos.map((t) => `<button type="button" class="gtd-pt" data-tid="${esc(t.id)}">${esc(t.name)}</button>`).join('');
+        box.onclick = (e) => {
+            const b = e.target.closest('[data-tid]');
+            if (!b) return;
+            const t = todos.find((x) => x.id === b.dataset.tid);
+            if (t) openItem({ id: t.id, title: t.name, where: '프로젝트:' + card.title, rule: 'project', age: 0, parent: card });
+        };
     }
 
     function fmtTime(ts) {
@@ -217,15 +256,20 @@
     }
 
     function recDesc(r) {
+        if (r.target) {
+            const t = ((S.item && S.item.open_todos) || []).find((x) => x.id === r.target);
+            return `'${t ? t.name : '남은 할 일'}' · ` + recDesc(Object.assign({}, r, { target: '' }));
+        }
         switch (r.action) {
         case 'complete': return '완료 처리';
         case 'next_action': return `제목을 '${r.title}' 로 · ${placeLabel(r.to)}`;
-        case 'add_next': return `프로젝트에 '${r.title}' 추가`;
+        case 'add_next': return `프로젝트에 '${r.title}' 추가` + (r.date ? ` · ${r.date}` : '');
         case 'set_when': return `${r.date} 에 할 일로`;
         case 'someday': return 'Someday 로 옮김';
         case 'move': return placeLabel(r.to) + ' 로 옮김';
         case 'trash': return 'Things 휴지통으로(되살릴 수 있음)';
         case 'skip': return '이번엔 넘어감';
+        case 'recurring_done': return '오늘 했다고 기록(Things 는 그대로)';
         case 'accept': return (r.title ? `'${r.title}' 로 ` : '') + (r.to && r.to !== 'inbox' ? placeLabel(r.to) : 'Inbox') + '에 넣기' + (r.date ? ` · ${r.date}` : '');
         case 'reject': return '넣지 않음(다시 제안하지 않음)';
         default: return '';
@@ -308,6 +352,12 @@
         }
         showUndo(d.action);
         closeQ();
+        // 프로젝트 안 할 일을 처리했거나 프로젝트에 할 일을 더했으면 그 프로젝트를 다시 연다(남은 할 일 새로)
+        if (card.parent || (card.rule === 'project' && (rec.target || rec.action === 'add_next'))) {
+            openItem(card.parent || card);
+            refreshSide();
+            return;
+        }
         // 처리한 카드는 목록에서 흐리게 두고, 같은 묶음의 다음 열린 카드로 넘어간다
         markDone(card.id, d.action.kind);
         const next = listOf(S.group).find((x) => x.state !== 'done' && x.id !== card.id);
@@ -316,8 +366,18 @@
         refreshSide();
     }
 
+    // 메뉴의 GTD 배지 = 회차 묶음에서 아직 처리 안 한 수(처리하면 바로 줄인다)
+    function updateBadge() {
+        const n = listOf('daily').filter((x) => x.state !== 'done').length;
+        $$('.gtd-badge').forEach((b) => { b.textContent = n; b.hidden = !n; });
+        $$('.gtd-badge-sr').forEach((b) => { b.textContent = n ? `, 오늘 처리할 일 ${n}건` : ''; });
+        const dc = $('[data-c="daily"]');
+        if (dc && S.data) dc.textContent = S.data.daily.length ? `${n}/${S.data.daily.length}` : '0';
+    }
+
     function markDone(id, label) {
         GROUPS.forEach((g) => listOf(g).forEach((x) => { if (x.id === id) { x.state = 'done'; x.done_label = label; } }));
+        updateBadge();
         const left = listOf('suggest').filter((x) => x.state !== 'done').length;
         const b = $('[data-c="suggest"]');
         if (b && S.data) b.textContent = left;
@@ -346,7 +406,11 @@
         f.hidden = false;
         f.dataset.q = q;
         inp.hidden = false; sel.hidden = true; dt.hidden = true;
-        if (q === 'accept') {
+        if (q === 'next_action' && S.item && S.item.kind === 'project') {
+            $('#gtd-qlabel').textContent = '이 프로젝트에 넣을 할 일(동사로 끝나게) · 날짜는 비우면 날짜 없이';
+            inp.type = 'text'; inp.value = '';
+            dt.hidden = false; dt.value = '';
+        } else if (q === 'accept') {
             $('#gtd-qlabel').textContent = '넣을 제목 · 둘 곳 · 날짜(비우면 날짜 없이)';
             inp.type = 'text'; inp.value = S.cur ? S.cur.title : '';
             sel.hidden = false; dt.hidden = false;
@@ -376,7 +440,7 @@
     function closeQ() { $('#gtd-qform').hidden = true; }
 
     function quick(q) {
-        if (['complete', 'someday', 'trash', 'skip'].includes(q)) {
+        if (['complete', 'someday', 'trash', 'skip', 'recurring_done'].includes(q)) {
             act({ action: q, label: KIND_LABEL[q] });
             return;
         }
@@ -578,7 +642,9 @@
                 const c = findCard(sa.dataset.id);
                 if (!c || c.state === 'done') return;
                 sa.disabled = true;
-                act(sa.dataset.sa === 'accept' ? sugAccept(c) : { action: 'reject', label: '안 함' }, c)
+                act(sa.dataset.sa === 'accept' ? sugAccept(c)
+                    : sa.dataset.sa === 'recurring_done' ? { action: 'recurring_done', label: '했음' }
+                        : { action: 'reject', label: '안 함' }, c)
                     .finally(() => { sa.disabled = false; });
                 return;
             }
@@ -589,6 +655,7 @@
         });
         $('#gtd-reload').addEventListener('click', () => loadCandidates(true));
         $('#gtd-back').addEventListener('click', () => { S.cur = null; showPanel(false); renderCards(); });
+        $('#gtd-parent').addEventListener('click', () => { if (S.cur && S.cur.parent) openItem(S.cur.parent); });
         $('#gtd-thread').addEventListener('click', (e) => {
             if (e.target.closest('#gtd-ask-rec')) send('');
         });
@@ -613,7 +680,10 @@
             const q = e.currentTarget.dataset.q, v = $('#gtd-qinput').value.trim(), to = $('#gtd-qto').value;
             if (q === 'next_action') {
                 if (!v) { $('#gtd-qinput').focus(); return; }
-                act(S.item && S.item.kind === 'project' ? { action: 'add_next', title: v } : { action: 'next_action', title: v, to });
+                const dv = $('#gtd-qdate').value;
+                act(S.item && S.item.kind === 'project'
+                    ? Object.assign({ action: 'add_next', title: v }, dv ? { date: dv } : {})
+                    : { action: 'next_action', title: v, to });
             } else if (q === 'set_when') {
                 if (!/^\d{4}-\d{2}-\d{2}$/.test(v)) { $('#gtd-qinput').focus(); return; }
                 act({ action: 'set_when', date: v });

@@ -54,7 +54,15 @@ def fake(monkeypatch, client):
                          "notes": "", "cts": now - 5 * 86400, "mts": now}],
               "stalled": [{"rule": "stalled", "id": PID, "title": "이사 준비", "where": "영역:📆 Project",
                            "notes": "", "cts": now, "mts": now - 40 * 86400}],
-              "stale": []}
+              "stale": [],
+              "today": [{"rule": "today", "id": "ToDay1234567", "title": "오늘 할 일", "where": "Today", "notes": "",
+                         "cts": now, "mts": now},
+                        {"rule": "today", "id": "LiBr12345678", "title": "책 반납일정", "where": "Today", "notes": "",
+                         "cts": now, "mts": now}],
+              "recurring": [{"rule": "recurring", "id": f"ReCu{i:08d}", "title": f"수시 {i}", "where": "🔁 수시",
+                             "notes": "", "cts": now, "mts": now} for i in range(3)],
+              "projects": [{"rule": "project", "id": PID, "title": "이사 준비", "where": "영역:📆 Project", "notes": "",
+                            "cts": now, "mts": now, "open_n": 0, "open_todos": []}]}
     monkeypatch.setattr(gtd, "candidates", lambda force=False: {"groups": groups, "source": "db", "at": "09:00"})
     monkeypatch.setattr(gtd, "snapshot", lambda tid: dict(st[tid]) if tid in st else None)
     monkeypatch.setattr(gtd, "things_cmd", cmd)
@@ -73,8 +81,11 @@ def test_후보는_묶음별로_나오고_오늘_처리한_것은_빠진다(fake
     c = fake["client"]
     d = c.get("/gtd/api/candidates").json()
     assert [x["id"] for x in d["inbox"]] == [TID]
-    assert d["inbox"][0]["age"] == 5 and d["stalled"][0]["age"] == 40
+    assert d["inbox"][0]["age"] == 5 and "stalled" not in d and "stale" not in d
     assert d["daily"][0]["state"] == "open"
+    # 회차 = 회차 항목 + Today(책 반납일정은 뺀다), 겹치면 한 번
+    assert [x["id"] for x in d["daily"]] == [TID, "ToDay1234567"]
+    assert d["projects"][0]["open_n"] == 0 and d["counts"]["recurring"] == 3
     assert c.post("/gtd/api/act", json={"id": TID, "action": "complete"}).json()["ok"]
     d = c.get("/gtd/api/candidates").json()
     assert d["inbox"] == [] and d["done_today"] == 1
@@ -327,3 +338,59 @@ def test_메모를_고쳐_되돌리기에서_남기면_알려_준다(fake):
     fake["st"][TID]["notes"] = "다르게 고침"
     u = c.post(f"/gtd/api/undo/{r['action']['id']}").json()
     assert u["ok"] and "요약 줄은 그대로" in u["warn"] and fake["st"][TID]["notes"] == "다르게 고침"
+
+
+
+def test_수시는_했음만_적고_오래_안_한_순이며_Things_는_그대로(fake):
+    c = fake["client"]
+    rid = "ReCu00000001"
+    fake["st"][rid] = {"ok": True, "id": rid, "kind": "todo", "name": "수시 1", "notes": "", "status": "open",
+                       "tags": "", "project": "🔁 수시", "area": None, "list": "Someday"}
+    r = c.post("/gtd/api/act", json={"id": rid, "action": "recurring_done", "summary": "글감 두 개 정리"}).json()
+    assert r["ok"] and fake["calls"] == []          # Things 완료·메모 쓰기 없음
+    rec = c.get("/gtd/api/candidates").json()["recurring"]
+    assert rec[-1]["id"] == rid and rec[-1]["since"] == 0 and rec[0]["last_done"] == ""
+    assert c.get("/gtd/api/stats").json()["weeks"][-1]["recurring"] == 1
+    assert c.get("/gtd/api/history?kind=recurring").json()["items"][0]["summary"] == "글감 두 개 정리"
+    assert c.post(f"/gtd/api/undo/{r['action']['id']}").json()["ok"]
+    assert c.get("/gtd/api/candidates").json()["recurring"][-1]["last_done"] == ""
+    # 수시 프로젝트가 아닌 할 일에는 쓸 수 없다
+    assert c.post("/gtd/api/act", json={"id": TID, "action": "recurring_done"}).status_code == 502
+
+
+def test_도서_반납은_앱이_기억한_id_로도_뺀다(fake, monkeypatch):
+    monkeypatch.setattr(gtd_routes, "_library_ids", lambda: {"ToDay1234567"})
+    d = fake["client"].get("/gtd/api/candidates").json()
+    assert [x["id"] for x in d["daily"]] == [TID]
+
+
+def test_프로젝트_남은_할_일을_target_으로_처리하고_되돌린다(fake):
+    c = fake["client"]
+    kid = "KiDs12345678"
+    fake["st"][kid] = {"ok": True, "id": kid, "kind": "todo", "name": "상자 사기", "notes": "", "status": "open",
+                       "tags": "", "project": "이사 준비", "area": None, "list": "Anytime"}
+    fake["st"][PID]["open_todos"] = [{"id": kid, "name": "상자 사기"}]
+    r = c.post("/gtd/api/act", json={"id": PID, "action": "set_when", "date": "2099-01-05", "target": kid}).json()
+    assert r["ok"] and r["action"]["things_id"] == kid and r["action"]["title"] == "상자 사기"
+    assert fake["st"][kid]["activation"].startswith("2099-01-05")
+    # 그 프로젝트의 할 일이 아니면 거절
+    assert c.post("/gtd/api/act", json={"id": PID, "action": "complete", "target": TID}).status_code == 409
+    assert c.post(f"/gtd/api/undo/{r['action']['id']}").json()["ok"]
+
+
+def test_프로젝트에_날짜_붙여_할_일_추가(fake):
+    c = fake["client"]
+    r = c.post("/gtd/api/act", json={"id": PID, "action": "add_next", "title": "견적 받기", "date": "2099-02-01"}).json()
+    assert r["ok"] and ("add", "견적 받기", "--to", "이사 준비", "--when", "2099-02-01") in fake["calls"]
+    assert c.post("/gtd/api/act", json={"id": PID, "action": "add_next", "title": "x",
+                                        "date": "2099-02-31"}).status_code == 400
+
+
+def test_메뉴_배지는_회차에서_처리_안_한_수(fake):
+    c = fake["client"]
+    c.get("/gtd/api/candidates")             # 후보를 읽으면 배지 자료도 새로
+    assert gtd_routes.gtd_today_count() == 2   # 치과 예약 + 오늘 할 일(책 반납일정 제외)
+    assert c.post("/gtd/api/act", json={"id": TID, "action": "complete"}).json()["ok"]
+    assert gtd_routes.gtd_today_count() == 1   # 처리하면 바로 준다
+    page = c.get("/gtd").text
+    assert 'class="nav-badge gtd-badge"' in page and "오늘 처리할 일 1건" in page

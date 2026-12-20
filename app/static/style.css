@@ -2683,6 +2683,7 @@ main.main-week, main.main-plan { max-width: 1640px; }
 }
 @media (max-width: 640px) { .sg-actions button { min-height: 44px; padding-inline: 16px; } }
 /* 제안 탭 새 제안 건수 배지 */
+.nav-badge[hidden] { display: none; }
 .nav-badge {
     display: inline-block; min-width: 18px; height: 18px; margin-left: 4px; padding: 0 5px;
     border-radius: 9px; background: #d93025; color: #fff;

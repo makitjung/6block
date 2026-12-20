@@ -138,33 +138,6 @@ templates.env.globals["get_settings"] = get_settings
 templates.env.globals["client_settings"] = _client_settings
 
 
-_sg_cache = {"key": None, "n": 0}
-
-
-def suggest_new_count() -> int:
-    """제안함에서 아직 답하지 않은 제안 수(탭 배지용). 파일이 바뀌었을 때만 다시 센다. 없거나 실패면 0."""
-    import sqlite3
-    from app import config
-    path = config.DB_PATH.parent / "suggest.db"
-    try:
-        st = path.stat()
-    except FileNotFoundError:
-        return 0
-    except OSError:
-        return _sg_cache["n"]
-    key = (st.st_mtime_ns, st.st_size)
-    if _sg_cache["key"] == key:
-        return _sg_cache["n"]
-    try:
-        with sqlite3.connect(path.resolve().as_uri() + "?mode=ro", uri=True, timeout=0.2) as conn:
-            n = conn.execute("SELECT COUNT(*) FROM suggestion WHERE status = 'new'").fetchone()[0]
-    except sqlite3.Error:
-        return _sg_cache["n"]
-    _sg_cache.update(key=key, n=n)
-    return n
-
-
-templates.env.globals["suggest_new_count"] = suggest_new_count
 
 
 def sync_new_count() -> int:
