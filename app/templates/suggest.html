@@ -9,6 +9,7 @@
     </div>
 </section>
 {% if msg %}<p class="card" role="status">{{ msg }}</p>{% endif %}
+{% set sy_n = sync_new_count() %}<p class="card"><a href="/sync">6블록 칸 배치 승인함{% if sy_n %} · 기다리는 제안 {{ sy_n }}건{% endif %} →</a></p>
 
 <section class="card">
     <h2 class="card-title">새 제안 <span class="card-sub">{{ new|length }}건</span></h2>

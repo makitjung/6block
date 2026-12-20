@@ -1,0 +1,9 @@
+/* 연동 승인함(/sync) 전용 모양. 다른 화면 스타일과 섞이지 않게 sy- 머리를 붙인다 */
+.sy-item { padding: 10px 0; border-bottom: 1px solid var(--border, #e5e5e5); }
+.sy-item:last-child { border-bottom: 0; }
+.sy-title { font-weight: 600; }
+.sy-meta { color: var(--text-muted); font-size: 12px; margin-top: 2px; }
+.sy-slot { font-size: 12px; margin-top: 2px; }
+.sy-actions { display: flex; gap: 8px; margin-top: 8px; }
+.sy-actions form { margin: 0; }
+.sy-off { font-size: 13px; }

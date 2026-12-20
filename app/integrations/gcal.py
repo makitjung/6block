@@ -160,6 +160,7 @@ def _normalize(comp, color: str, cal_name: str) -> dict | None:
             "start_min": None,
             "color": color,
             "cal": cal_name,
+            "uid": str(comp.get("UID", "")),
         }
     sdt = _to_kst(sv)
     dtend = comp.get("DTEND")
@@ -174,4 +175,5 @@ def _normalize(comp, color: str, cal_name: str) -> dict | None:
         "start_min": sdt.hour * 60 + sdt.minute,
         "color": color,
         "cal": cal_name,
+        "uid": str(comp.get("UID", "")),
     }
