@@ -282,3 +282,14 @@ def test_both_sides_already_agree_only_relinks(world):
     assert rep["auto"] == ["adopt 보고서"] and th.calls == [] and world["sb"].calls == []
     rep = _run(world, th)
     assert rep["auto"] == []
+
+
+def test_things_py_output_with_u2028_in_notes(monkeypatch):
+    """things.py 결과 JSON 의 메모에 U+2028 이 있어도 성공으로 읽는다(splitlines 는 그 글자에서 잘랐다)."""
+    import subprocess
+    out = 'log line\n{"ok": true, "id": "X", "value": "첫 줄 둘째 줄"}\n'
+    monkeypatch.setattr(subprocess, "run", lambda *a, **k: subprocess.CompletedProcess(a, 0, out, ""))
+    assert sa.ThingsWriter()._things_py("set-when", "X", "2026-12-21")["id"] == "X"
+    monkeypatch.setattr(subprocess, "run", lambda *a, **k: subprocess.CompletedProcess(a, 1, "망가짐", "err"))
+    with pytest.raises(sa.WriteError):
+        sa.ThingsWriter()._things_py("set-when", "X", "2026-12-21")
