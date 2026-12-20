@@ -287,6 +287,7 @@ def _inbox_picks(inbox: list[dict], today: str) -> set:
     """제안 묶음의 'Inbox에서 오늘의 2건'. 그날 처음 볼 때 Inbox(확인용 제외, 최근 7일 안에 뽑힌 것 제외)에서
     무작위로 뽑아 저장하고, 그날은 같은 것을 준다(2026-12-20 매킷)."""
     with get_conn() as conn:
+        conn.execute("BEGIN IMMEDIATE")    # 동시에 두 요청이 와도 한쪽만 뽑게(읽기·넣기를 한 쓰기 잠금 안에서, Codex 검토 1)
         got = {r[0] for r in conn.execute("SELECT things_id FROM gtd_inbox_pick WHERE day = ?", (today,))}
         if got:
             return got
