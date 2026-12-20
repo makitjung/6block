@@ -145,21 +145,22 @@ class SixblockWriter:
 
 SET_BTAG = '''on run argv
 set {tid, newtag} to argv
+-- 태그 이름 글을 Things 밖에서 나눈다(tell 안에서 text items 를 부르면 Things 가 받아 -1700 오류)
+tell application "Things3" to set tn to tag names of to do id tid
+set AppleScript's text item delimiters to ", "
+set parts to text items of tn
+set keep to {}
+repeat with x in parts
+  set x to x as text
+  if x is not "" and x is not in {"B1", "B2", "B3", "B4", "B5", "B6"} then set end of keep to x
+end repeat
+if newtag is not "" then set end of keep to newtag
+set joined to keep as text
+set AppleScript's text item delimiters to ""
 tell application "Things3"
-  set td to to do id tid
-  set keep to {}
-  set AppleScript's text item delimiters to ", "
-  repeat with x in (text items of (tag names of td))
-    set x to x as text
-    if x is not "" and x is not in {"B1", "B2", "B3", "B4", "B5", "B6"} then set end of keep to x
-  end repeat
-  if newtag is not "" then
-    if not (exists tag newtag) then make new tag with properties {name:newtag}
-    set end of keep to newtag
-  end if
-  set tag names of td to (keep as text)
-  set AppleScript's text item delimiters to ""
-  return name of td
+  if newtag is not "" and not (exists tag newtag) then make new tag with properties {name:newtag}
+  set tag names of to do id tid to joined
+  return name of to do id tid
 end tell
 end run'''
 
@@ -250,11 +251,14 @@ def execute(a: dict, sb, th, slots: list[dict], now, links_by_key: dict, events=
                 sb.put_text(s, a["title"], d["old"])
         return {"things_uuid": a["key"]}
     if k == "things_set_when":
+        wrote = {}
         if d.get("date") and not d.get("inbox"):     # Inbox 할 일은 날짜를 넣지 않는다(엔진이 이미 빼지만 한 번 더)
             th.set_when(a["key"], d["date"])
+            wrote["fp_tdate"] = d["date"]
         if d.get("btag"):
             th.set_btag(a["key"], d["btag"])
-        return {"things_uuid": a["key"]}
+            wrote["fp_btag"] = d["btag"]
+        return {"things_uuid": a["key"], "things_wrote": wrote}
     if k == "slot_move":
         link = links_by_key.get(a["key"], {})
         uuid = link.get("things_uuid") or a["key"]
@@ -270,6 +274,7 @@ def execute(a: dict, sb, th, slots: list[dict], now, links_by_key: dict, events=
         first = d["slots"][0]["slot"].split("/")[0] if d.get("slots") else None
         if first and d.get("date") and first != d["date"]:
             th.set_when(a["key"], first)      # 다른 날 칸에 놓았으면 Things 날짜도 그날로(그날 Today 에 뜨게)
+            return {"things_uuid": a["key"], "origin": "things", "things_wrote": {"fp_tdate": first}}
         return {"things_uuid": a["key"], "origin": "things"}
     if k == "cal_todo":
         if not d.get("slots"):
@@ -308,6 +313,9 @@ def _relink(ledger, info, things, slots, events, origin_default="sixblock"):
     row = {"things_uuid": uuid, "gcal_event_id": info.get("gcal_event_id"),
            "origin": info.get("origin") or origin_default, "blocked": 0}
     row.update(se.snapshot(things.get(uuid), cur, ev))
+    # Things 는 AppleScript 로 쓴 값이 DB 에 늦게 보일 수 있다. 방금 쓴 값을 지문으로 적어야 다음 회차에 되튀지 않는다
+    if things.get(uuid):
+        row.update(info.get("things_wrote") or {})
     ledger.upsert(row)
 
 

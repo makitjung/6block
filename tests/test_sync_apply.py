@@ -249,3 +249,19 @@ def test_place_on_other_day_moves_things_date():
     a["detail"]["slots"][0]["slot"] = se.slot_key([s for s in slots if s["text"] == ""][0])
     sa.execute(a, FakeSB(day("2026-12-19")), th2, day("2026-12-19"), NOW, {})
     assert not [c for c in th2.calls if c[0] == "set_when"]
+
+
+def test_same_btag_not_rewritten_and_no_echo(world):
+    """칸을 같은 블록의 다른 날로 옮기면 날짜만 바꾸고(B 태그는 그대로라 안 건드림), 다음 회차는 조용하다."""
+    th = sa.FakeThings()
+    world["slots"][:] = day("2026-12-19", filled={"B6/1": "보고서"}, things={"B6/1": "T1"})
+    world["sb"].__init__(world["slots"])
+    world["things"]["T1"] = task(btag="B6")
+    _run(world, th)
+    world["slots"][:] = day("2026-12-19") + day("2026-12-20", filled={"B6/2": "보고서"}, things={"B6/2": "T1"})
+    world["sb"].__init__(world["slots"])
+    rep = _run(world, th)
+    assert rep["auto"] == ["things_set_when 보고서"] and th.calls == [("set_when", "T1", "2026-12-20")]
+    world["things"]["T1"] = task(btag="B6", d="2026-12-20")      # Things 가 바뀐 모습을 다시 읽음
+    rep = _run(world, th)
+    assert rep["auto"] == [] and len(th.calls) == 1

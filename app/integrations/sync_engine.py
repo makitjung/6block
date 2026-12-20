@@ -464,7 +464,8 @@ def diff(links: list[dict], things: dict[str, dict], slots: list[dict], events: 
                         want_date, why = None, why + "(Inbox 할 일이라 날짜는 두고 B 태그만)"
                     if want_date or (t["btag"] and t["btag"] != want_tag):
                         acts.append(_act("things_set_when", key, t["title"], approval=False, reason=why,
-                                         date=want_date, btag=want_tag if t["btag"] else "", slots=new_slots,
+                                         date=want_date, btag=want_tag if t["btag"] and t["btag"] != want_tag else "",
+                                         slots=new_slots,
                                          inbox=t["inbox"]))
             elif things_moved:
                 moved = dict(t)
