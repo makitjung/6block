@@ -111,7 +111,7 @@
 <section class="card gtd-hist" aria-label="처리 내역">
     <h2 class="card-title">처리 내역</h2>
     <div class="gtd-hist-bar">
-        <input type="search" id="gtd-q" placeholder="제목 검색">
+        <input type="search" id="gtd-q" placeholder="제목·요약 검색">
         <div class="gtd-kinds" id="gtd-kinds" role="radiogroup" aria-label="종류">
             <button type="button" data-k="all" aria-pressed="true">전체</button>
             <button type="button" data-k="complete" aria-pressed="false">완료</button>
@@ -213,6 +213,9 @@
 .gtd-quick button[data-q="trash"], .gtd-quick button[data-sq="reject"] { color: var(--danger); }
 .gtd-quick button[data-sq="accept"] { color: var(--accent); border-color: var(--accent); font-weight: 600; }
 .gtd-quick[hidden] { display: none; }
+.gtd-sum { display: flex; flex-direction: column; gap: 4px; font-size: 12px; color: var(--text-muted); }
+.gtd-sum textarea { font: inherit; font-size: 13.5px; color: var(--text); background: var(--surface); border: 1px solid var(--border); border-radius: var(--r-sm); padding: 6px 9px; resize: vertical; min-height: 40px; }
+.gtd-sum textarea:focus { outline: 2px solid var(--border-focus); outline-offset: -1px; }
 .gtd-sync { display: block; font-size: 13px; color: var(--accent); background: var(--accent-soft); border-radius: var(--r-md); padding: 8px 12px; margin-bottom: 8px; text-decoration: none; }
 .gtd-sync[hidden] { display: none; }
 .gtd-sugw { display: flex; flex-direction: column; gap: 6px; }

@@ -357,8 +357,41 @@ def _apply(rec: dict, tid: str, snap: dict) -> tuple[str, dict]:
     return "이번엔 넘어감", undo     # skip: Things 는 그대로(정기 회차면 오후로 이월된다)
 
 
+def _note_line(summary: str) -> str:
+    return f"[{_today()} 처리] {summary}"
+
+
+def _add_note(tid: str, snap: dict, summary: str, undo: dict) -> str:
+    """상담 요약을 Things 메모 끝에 한 줄 덧붙인다(기존 메모 보존). 실패해도 처리는 그대로 두고 알림 글만 준다."""
+    old = snap.get("notes") or ""
+    new = (old.rstrip() + "\n" if old.strip() else "") + _note_line(summary)
+    try:
+        gtd.things_cmd("set-notes", tid, new)
+    except GtdError as ex:
+        return f"처리는 했지만 Things 메모에 요약을 남기지 못했습니다: {ex}"
+    undo["old_notes"], undo["new_notes"] = old, new
+    return ""
+
+
+def _restore_note(tid: str, undo: dict):
+    """덧붙인 요약 줄을 걷어 낸다. 처리 뒤 메모를 손댔으면 덮어쓰지 않는다."""
+    if "old_notes" not in undo:
+        return
+    cur = gtd.snapshot(tid)
+    if cur and (cur.get("notes") or "").strip() == undo["new_notes"].strip():
+        gtd.things_cmd("set-notes", tid, undo["old_notes"])
+
+
 def _revert(a: str, tid: str, undo: dict):
-    """처리를 되돌린다. 위치를 먼저 돌리고 날짜·제목을 맞춘다. 중간에 실패하면 한 일을 밝혀 알린다."""
+    """처리를 되돌린다. 위치를 먼저 돌리고 날짜·제목·메모를 맞춘다. 중간에 실패하면 한 일을 밝혀 알린다."""
+    _revert_main(a, tid, undo)
+    try:
+        _restore_note(tid, undo)
+    except GtdError as ex:
+        raise GtdError(f"처리는 되돌렸지만 메모의 요약 줄은 남았습니다: {ex}") from None
+
+
+def _revert_main(a: str, tid: str, undo: dict):
     done = []
     try:
         if a == "complete":
@@ -403,7 +436,7 @@ async def gtd_act(request: Request):
     if not rec:
         return _err("처리 내용이 올바르지 않습니다(제목·날짜·옮길 곳을 확인해 주세요).")
     from starlette.concurrency import run_in_threadpool
-    summary = str(body.get("summary") or "")[:200]
+    summary = " ".join(str(body.get("summary") or "").split())[:300]
     if sid is not None:
         return await run_in_threadpool(_act_suggest, sid, rec, summary)
     return await run_in_threadpool(_act_sync, tid, rec, str(body.get("rule") or "")[:20], summary)
@@ -421,6 +454,8 @@ def _act_sync(tid: str, rec: dict, rule: str, summary: str):
             detail, undo = _apply(rec, tid, snap)
         except GtdError as ex:
             return _err(str(ex), 502)
+        # 상담을 거친 처리만 요약이 온다. 휴지통·넘김은 Things 메모를 건드리지 않는다
+        note_err = _add_note(tid, snap, summary, undo) if summary and rec["action"] not in ("trash", "skip") else ""
         try:
             with get_conn() as conn:
                 row = _record(conn, tid, snap, rec, detail, summary, rule, undo)
@@ -432,16 +467,17 @@ def _act_sync(tid: str, rec: dict, rule: str, summary: str):
             except GtdError as ex2:
                 note = f"Things 를 원래대로 돌리지도 못했습니다: {ex2}"
             return _err(f"처리 기록을 저장하지 못했습니다({type(ex).__name__}). {note}", 500)
-        return {"ok": True, "action": _action_row(row)}
+        return {"ok": True, "action": _action_row(row), "warn": note_err}
 
 
-def _sug_add(r: dict, rec: dict) -> tuple[str, str]:
+def _sug_add(r: dict, rec: dict, summary: str = "") -> tuple[str, str]:
     """제안을 Things 에 새 할 일로 넣고 (새 id, 사람이 읽는 내용) 을 준다. 영역은 Inbox 에 넣은 뒤 옮긴다."""
     to = rec.get("to", "inbox")
     _check_place(to)
     title = rec.get("title") or r["title"]
     notes = "\n".join(x for x in (r.get("reason") or "",
-                                   f"(6블록 제안 · {r.get('source') or '엔진'} · {r['made_date']})") if x)
+                                   f"(6블록 제안 · {r.get('source') or '엔진'} · {r['made_date']})",
+                                   _note_line(summary) if summary else "") if x)
     args = ["add", title, "--notes", notes]
     kind, _, name = to.partition(":")
     if kind == "project":
@@ -480,7 +516,7 @@ def _act_suggest(sid: int, rec: dict, summary: str):
         undo = {"sid": sid}
         if a == "accept":
             try:
-                undo["new_id"], detail = _sug_add(r, rec)
+                undo["new_id"], detail = _sug_add(r, rec, summary)
             except GtdError as ex:
                 return _err(str(ex), 502)
         else:
@@ -682,8 +718,8 @@ def gtd_history(q: str = "", kind: str = "all", offset: int = 0, limit: int = 60
     like = "%" + q.strip().replace("\\", "\\\\").replace("%", "\\%").replace("_", "\\_") + "%"
     # 이 탭의 처리(되돌린 것 제외) + Things 에서 바로 완료한 것(Logbook). 이 탭에서 완료한 건은 한 번만 센다.
     sql = ("SELECT 'gtd' AS src, id, ts, day, things_id, title, action, detail, summary, undone_at "
-           "FROM gtd_action WHERE undone_at IS NULL AND title LIKE ? ESCAPE '\\'")
-    args = [like]
+           "FROM gtd_action WHERE undone_at IS NULL AND (title LIKE ? ESCAPE '\\' OR summary LIKE ? ESCAPE '\\')")
+    args = [like, like]
     if kinds:
         sql += f" AND action IN ({','.join('?' * len(kinds))})"
         args += list(kinds)

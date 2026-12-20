@@ -162,3 +162,13 @@ def test_suggestion_chat_uses_suggest_prompt(client, things, monkeypatch):
     assert d["ok"] and seen["system"] is gtd.SYSTEM_SUGGEST and "제안(JSON 자료)" in seen["prompt"]
     recs = d["chat"][-1]["recs"]["recs"]
     assert recs == [{"action": "accept", "label": "U30", "to": "project:U30"}]   # complete 는 걸러진다
+
+
+def test_accept_with_summary_puts_line_in_new_notes(client, things):
+    st, calls = things
+    sid = _seed()
+    r = client.post("/gtd/api/act", json={"id": f"sg{sid}", "action": "accept", "to": "project:U30",
+                                          "summary": "30분짜리라 U30 에 넣음"}).json()
+    assert r["ok"] and r["action"]["summary"] == "30분짜리라 U30 에 넣음"
+    notes = calls[0][calls[0].index("--notes") + 1]
+    assert notes.startswith("시험이 다가옴\n(6블록 제안") and notes.endswith("처리] 30분짜리라 U30 에 넣음")

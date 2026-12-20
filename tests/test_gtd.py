@@ -38,6 +38,8 @@ def fake(monkeypatch, client):
             it.update(activation=args[2] + "T00:00:00+09:00")
         elif op == "rename":
             it["name"] = args[2]
+        elif op == "set-notes":
+            it["notes"] = args[2]
         elif op == "move":
             k, _, v = args[2].partition(":")
             it.update(list=v if k == "list" else None, project=v if k == "project" else None,
@@ -286,3 +288,34 @@ def test_처리_뒤_Things_에서_옮겼으면_되돌리지_않는다(fake):
     fake["st"][TID].update(list="Anytime")
     assert c.post(f"/gtd/api/undo/{a}").status_code == 409
     assert fake["st"][TID]["list"] == "Anytime"
+
+
+def test_상담_요약은_기록과_Things_메모_끝에_남고_되돌리면_메모도_원래대로(fake):
+    c = fake["client"]
+    fake["st"][TID]["notes"] = "원래 메모"
+    r = c.post("/gtd/api/act", json={"id": TID, "action": "complete",
+                                     "summary": "전화로 바로 예약해서  완료\n처리"}).json()
+    assert r["ok"] and not r["warn"]
+    notes = fake["st"][TID]["notes"]
+    assert notes.startswith("원래 메모\n[") and notes.endswith("처리] 전화로 바로 예약해서 완료 처리")
+    # 요약은 처리 내역에 보이고 검색된다
+    h = c.get("/gtd/api/history?q=바로 예약").json()["items"]
+    assert len(h) == 1 and h[0]["summary"] == "전화로 바로 예약해서 완료 처리"
+    c.post(f"/gtd/api/undo/{r['action']['id']}")
+    assert fake["st"][TID]["notes"] == "원래 메모" and fake["st"][TID]["status"] == "open"
+
+
+def test_요약_없이_직접_처리하거나_휴지통이면_메모를_건드리지_않는다(fake):
+    c = fake["client"]
+    c.post("/gtd/api/act", json={"id": TID, "action": "someday"})
+    c.post("/gtd/api/act", json={"id": PID, "action": "trash", "summary": "필요 없어 버림"})
+    assert not [x for x in fake["calls"] if x[0] == "set-notes"]
+
+
+def test_처리_뒤_메모를_고쳤으면_되돌릴_때_메모는_두고_처리만_되돌린다(fake):
+    c = fake["client"]
+    r = c.post("/gtd/api/act", json={"id": TID, "action": "move", "to": "project:U30",
+                                     "summary": "30분 일로 옮김"}).json()
+    fake["st"][TID]["notes"] += "\n내가 더 적음"
+    assert c.post(f"/gtd/api/undo/{r['action']['id']}").json()["ok"]
+    assert fake["st"][TID]["notes"].endswith("내가 더 적음") and fake["st"][TID]["list"] == "Inbox"

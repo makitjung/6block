@@ -238,9 +238,12 @@
         return ({ project: '프로젝트 ', area: '영역 ', list: '' }[k] || '') + v;
     }
 
+    // 상담을 거쳤으면 처리 요약 칸을 보여 준다(고칠 수 있음). 처리 내역과 Things 메모 끝에 한 줄로 남는다
     function renderRecs(recs, summary) {
         S.summary = summary || '';
-        $('#gtd-recs').innerHTML = (recs || []).map((r, i) => `<button type="button" class="gtd-rec" data-i="${i}">
+        const sum = S.summary ? `<label class="gtd-sum"><span>처리 요약 · 처리 내역과 Things 메모에 남습니다(휴지통 제외), 고쳐도 됩니다</span>
+            <textarea id="gtd-sum" rows="2" maxlength="300">${esc(S.summary)}</textarea></label>` : '';
+        $('#gtd-recs').innerHTML = sum + (recs || []).map((r, i) => `<button type="button" class="gtd-rec" data-i="${i}">
             <span class="gtd-rec-l">${i === 0 ? '추천 · ' : ''}${esc(r.label || KIND_LABEL[r.action])}</span>
             <span class="gtd-rec-d">${esc(recDesc(r))}</span></button>`).join('');
         S.recs = recs || [];
@@ -293,8 +296,11 @@
             return;
         }
         setBusy(true, 'Things 에 반영하는 중…');
-        const d = await postJSON('/gtd/api/act', Object.assign({ id: card.id, rule: card.rule, summary: S.summary || '' }, rec));
+        const sumEl = $('#gtd-sum');
+        const summary = sumEl ? sumEl.value.trim() : '';
+        const d = await postJSON('/gtd/api/act', Object.assign({ id: card.id, rule: card.rule, summary }, rec));
         setBusy(false);
+        if (d.ok && d.warn) toast(d.warn);
         if (!d.ok) {
             $('#gtd-thread').insertAdjacentHTML('beforeend', `<div class="gtd-msg is-err">${esc(d.error)}</div>`);
             $('#gtd-thread').scrollTop = $('#gtd-thread').scrollHeight;
