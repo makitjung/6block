@@ -301,7 +301,7 @@ def _apply_order(lists: dict) -> dict:
     out = {}
     for g, items in lists.items():
         m = pos.get(g) or {}
-        big = len(m) + 1
+        big = 1 << 30          # 순서 없는 새 항목은 저장된 것 모두의 뒤(지운 자리로 pos 에 빈틈이 있어도, Codex 검토 1)
         out[g] = [x for _, x in sorted(enumerate(items), key=lambda t: (m.get(t[1]["id"], big), t[0]))]
     return out
 

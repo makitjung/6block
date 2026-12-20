@@ -591,3 +591,13 @@ def test_끌어서_바꾼_순서가_저장되고_새_항목은_맨_아래_사라
     # 잘못된 묶음·id 는 거절
     assert c.post("/gtd/api/order", json={"grp": "x", "ids": []}).status_code == 400
     assert c.post("/gtd/api/order", json={"grp": "inbox", "ids": ["../x"]}).status_code == 400
+
+
+def test_순서에_빈틈이_있어도_새_항목은_맨_아래(fake):
+    from app.db import get_conn
+    c = fake["client"]
+    with get_conn() as conn:     # 지운 자리 때문에 pos 가 듬성듬성(0, 7)
+        conn.executemany("INSERT INTO gtd_order (grp, item_id, pos) VALUES ('recurring', ?, ?)",
+                         [("ReCu00000002", 0), ("ReCu00000000", 7)])
+    assert [x["id"] for x in c.get("/gtd/api/candidates").json()["recurring"]] == \
+        ["ReCu00000002", "ReCu00000000", "ReCu00000001"]
