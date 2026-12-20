@@ -1,4 +1,4 @@
-# 할 일 제안함 저장소(~/6block-data/suggest.db): 엔진이 넣고 제안함 탭이 수락·거절을 적는다. 표준 라이브러리만 쓴다
+# 할 일 제안함 저장소(~/6block-data/suggest.db): 엔진이 넣고 GTD 탭 제안 묶음이 수락·거절을 적는다. 표준 라이브러리만 쓴다
 import re
 import sqlite3
 from datetime import datetime, timedelta, timezone
@@ -67,3 +67,11 @@ def history(conn, days: int = 60) -> list[dict]:
     since = (datetime.now(KST) - timedelta(days=days)).date().isoformat()
     return [dict(r) for r in conn.execute(
         "SELECT title, status FROM suggestion WHERE made_date >= ? ORDER BY id DESC LIMIT 80", (since,))]
+
+
+def restore(conn, sid: int) -> bool:
+    """수락·거절을 되돌려 다시 '새 제안'으로(GTD 탭의 되돌리기에서만 쓴다)."""
+    cur = conn.execute(
+        "UPDATE suggestion SET status = 'new', decided_at = NULL WHERE id = ? AND status <> 'new'", (sid,))
+    conn.commit()
+    return cur.rowcount == 1

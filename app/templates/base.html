@@ -44,8 +44,7 @@
                 <a href="/week"{% if active == 'week' %} class="is-active" aria-current="page"{% endif %}>주간</a>
                 <a href="/plan"{% if active == 'plan' %} class="is-active" aria-current="page"{% endif %}>장기</a>
                 {% set show_reflect = get_settings().show_reflect_tab == '1' or active == 'reflect' %}{% if show_reflect %}<a href="/reflect"{% if active == 'reflect' %} class="is-active" aria-current="page"{% endif %}>고결감</a>{% endif %}
-                {% set sg_n = suggest_new_count() %}<a href="/suggest"{% if active == 'suggest' %} class="is-active" aria-current="page"{% endif %}>제안{% if sg_n %}<span class="nav-badge" aria-hidden="true">{{ sg_n }}</span><span class="sr-only">, 새 제안 {{ sg_n }}건</span>{% endif %}</a>
-                <a href="/gtd"{% if active == 'gtd' %} class="is-active" aria-current="page"{% endif %}>GTD</a>
+                {% set sg_n = suggest_new_count() %}<a href="/gtd"{% if active == 'gtd' %} class="is-active" aria-current="page"{% endif %}>GTD{% if sg_n %}<span class="nav-badge" aria-hidden="true">{{ sg_n }}</span><span class="sr-only">, 새 제안 {{ sg_n }}건</span>{% endif %}</a>
                 <a href="/settings"{% if active in ['settings', 'analytics', 'data'] %} class="is-active"{% if active == 'settings' %} aria-current="page"{% endif %}{% endif %}>설정</a>
             </nav>
             <div class="topbar-right">
@@ -97,8 +96,7 @@
         <a href="/today"{% if active == 'today' %} class="is-active" aria-current="page"{% endif %}><svg viewBox="0 0 24 24" aria-hidden="true"><circle cx="12" cy="12" r="9"/><path d="M12 7v5l3 2"/></svg>오늘</a>
         <a href="/week"{% if active == 'week' %} class="is-active" aria-current="page"{% endif %}><svg viewBox="0 0 24 24" aria-hidden="true"><rect x="3" y="5" width="18" height="16" rx="2"/><path d="M3 10h18M8 3v4M16 3v4"/></svg>주간</a>
         <a href="/plan"{% if active == 'plan' %} class="is-active" aria-current="page"{% endif %}><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M4 6h10M4 12h16M4 18h7"/></svg>장기</a>
-        <a href="/suggest"{% if active == 'suggest' %} class="is-active" aria-current="page"{% endif %}><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M3 13l3-8h12l3 8v6H3zM3 13h5l1 2h6l1-2h5"/></svg>제안{% if sg_n %}<span class="nav-badge" aria-hidden="true">{{ sg_n }}</span><span class="sr-only">, 새 제안 {{ sg_n }}건</span>{% endif %}</a>
-        <a href="/gtd"{% if active == 'gtd' %} class="is-active" aria-current="page"{% endif %}><svg viewBox="0 0 24 24" aria-hidden="true"><rect x="4" y="4" width="16" height="16" rx="3"/><path d="M8.5 12.5l2.5 2.5 4.5-5"/></svg>GTD</a>
+        <a href="/gtd"{% if active == 'gtd' %} class="is-active" aria-current="page"{% endif %}><svg viewBox="0 0 24 24" aria-hidden="true"><rect x="4" y="4" width="16" height="16" rx="3"/><path d="M8.5 12.5l2.5 2.5 4.5-5"/></svg>GTD{% if sg_n %}<span class="nav-badge" aria-hidden="true">{{ sg_n }}</span><span class="sr-only">, 새 제안 {{ sg_n }}건</span>{% endif %}</a>
         <details class="tabbar-more{% if active in ['reflect', 'settings', 'analytics', 'data'] %} is-active{% endif %}">
             <summary><svg viewBox="0 0 24 24" aria-hidden="true"><circle cx="5" cy="12" r="1.5"/><circle cx="12" cy="12" r="1.5"/><circle cx="19" cy="12" r="1.5"/></svg>더보기</summary>
             <div class="tabbar-sheet">

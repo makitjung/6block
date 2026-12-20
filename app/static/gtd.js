@@ -1,17 +1,21 @@
-// GTD 검토 탭 화면: 후보 카드, 할 일별 Claude 상담과 처리 단추, 되돌리기, 주별 통계 그래프, 처리 내역
+// GTD 검토 탭 화면: 후보·6블록 제안 카드, 한 건씩 Claude 상담과 처리 단추, 되돌리기, 주별 통계 그래프, 처리 내역
 (function () {
     'use strict';
     const $ = (s, el) => (el || document).querySelector(s);
     const $$ = (s, el) => Array.from((el || document).querySelectorAll(s));
     const esc = (s) => String(s == null ? '' : s).replace(/[&<>"']/g, (c) => (
         { '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
-    const KINDS = ['complete', 'next_action', 'set_when', 'someday', 'move', 'trash'];
+    const KINDS = ['complete', 'next_action', 'set_when', 'someday', 'move', 'trash', 'suggest'];
     const KIND_LABEL = { complete: '완료', next_action: '다음 행동', add_next: '다음 행동 추가', set_when: '날짜 지정',
-        someday: 'Someday', move: '이동', trash: '삭제', skip: '넘김' };
+        someday: 'Someday', move: '이동', trash: '삭제', skip: '넘김',
+        suggest: '제안 처리', accept: 'Things에 넣기', reject: '안 함' };
     const KIND_COLOR = { complete: 'var(--s1)', next_action: 'var(--s2)', add_next: 'var(--s2)', set_when: 'var(--s3)',
-        someday: 'var(--s4)', move: 'var(--s5)', trash: 'var(--s6)', skip: 'var(--border-strong)' };
-    const GROUPS = ['daily', 'inbox', 'stalled', 'stale'];
-    const S = { data: null, group: 'daily', cur: null, item: null, pa: null, busy: false,
+        someday: 'var(--s4)', move: 'var(--s5)', trash: 'var(--s6)', skip: 'var(--border-strong)',
+        suggest: 'var(--s7)', accept: 'var(--s7)', reject: 'var(--s7)' };
+    const GROUPS = ['daily', 'inbox', 'stalled', 'stale', 'suggest'];
+    const isSug = (x) => !!x && /^sg\d+$/.test(x.id || '');
+    const urlGroup = new URLSearchParams(location.search).get('g');
+    const S = { data: null, group: GROUPS.includes(urlGroup) ? urlGroup : 'daily', cur: null, item: null, pa: null, busy: false,
         hist: { q: '', kind: 'all', offset: 0 }, lastAction: null };
 
     async function api(url, opt) {
@@ -52,10 +56,11 @@
         S.data = d;
         const openDaily = d.daily.filter((x) => x.state === 'open').length;
         const cnt = { daily: d.daily.length ? `${openDaily}/${d.daily.length}` : '0',
-            inbox: d.counts.inbox, stalled: d.counts.stalled, stale: d.counts.stale };
+            inbox: d.counts.inbox, stalled: d.counts.stalled, stale: d.counts.stale, suggest: d.counts.suggest || 0 };
         GROUPS.forEach((g) => { const b = $(`[data-c="${g}"]`); if (b) b.textContent = cnt[g]; });
         $('[data-k="inbox"]', $('#gtd-tiles')).textContent = d.counts.inbox;
         if (!d.daily.length && S.group === 'daily' && !renderCards._touched) S.group = 'inbox';
+        if (urlGroup && !renderCards._touched) renderCards._touched = true;
         renderCards();
         $('#gtd-foot').textContent = `${d.at} 기준 · 읽은 길 ${d.source === 'db' ? 'DB' : 'Things 스크립트'} · 오늘 처리 ${d.done_today}건`;
     }
@@ -65,7 +70,24 @@
         return S.data[g] || [];
     }
 
+    function sugCardHTML(x) {
+        const when = x.when_hint ? `<span class="gtd-pill">언제쯤 ${esc(x.when_hint)}</span>` : '';
+        const done = x.state === 'done' ? `<span class="gtd-pill">${esc(x.done_label)}</span>` : '';
+        return `<div class="gtd-sugw${x.state === 'done' ? ' is-done' : ''}">
+            <button type="button" class="gtd-cardi${x.state === 'done' ? ' is-done' : ''}" data-id="${esc(x.id)}"
+            aria-current="${S.cur && S.cur.id === x.id ? 'true' : 'false'}">
+            <div class="gtd-ct">${esc(x.title)}</div>
+            <div class="gtd-cm">${done}<span>${esc(x.where)}</span>${when}<span class="gtd-pill">${x.age ? x.age + '일 전 제안' : '오늘 제안'}</span></div>
+            ${x.notes ? `<div class="gtd-cn">${esc(x.notes)}</div>` : ''}
+            </button>
+            ${x.state === 'done' ? '' : `<div class="gtd-sug-acts">
+                <button type="button" data-sa="accept" data-id="${esc(x.id)}">Things에 넣기</button>
+                <button type="button" data-sa="reject" data-id="${esc(x.id)}">안 함</button></div>`}
+        </div>`;
+    }
+
     function cardHTML(x) {
+        if (isSug(x)) return sugCardHTML(x);
         const old = x.age >= 30 ? ' is-old' : '';
         const slot = x.slot ? `<span class="gtd-pill">${x.slot === 'am' ? '아침' : '오후'} 회차</span>` : '';
         const done = x.state === 'done' ? `<span class="gtd-pill">${esc(x.done_label)}</span>` : '';
@@ -79,11 +101,14 @@
 
     function renderCards() {
         $$('.gtd-seg [role="tab"]').forEach((b) => b.setAttribute('aria-selected', String(b.dataset.g === S.group)));
+        const sy = $('#gtd-sync');
+        if (sy) sy.hidden = S.group !== 'suggest';
         const items = listOf(S.group);
         const box = $('#gtd-cards');
         if (!items.length) {
             const msg = { daily: '오늘 정기 회차 후보가 없습니다(매일 8:30·13:30에 3건씩 뽑습니다).',
-                inbox: 'Inbox 가 비었습니다.', stalled: '다음 행동 없는 프로젝트가 없습니다.', stale: '오래 묵은 일이 없습니다.' }[S.group];
+                inbox: 'Inbox 가 비었습니다.', stalled: '다음 행동 없는 프로젝트가 없습니다.', stale: '오래 묵은 일이 없습니다.',
+                suggest: '새 제안이 없습니다(매일 05:30 에 기록을 보고 만듭니다).' }[S.group];
             box.innerHTML = `<p class="gtd-empty">${msg}</p>`;
             return;
         }
@@ -113,6 +138,10 @@
         $$('.gtd-cardi').forEach((b) => b.setAttribute('aria-current', String(b.dataset.id === card.id)));
         showPanel(true);
         closeQ();
+        const sug = isSug(card);
+        $('#gtd-quick').hidden = sug;
+        $('#gtd-squick').hidden = !sug;
+        $('#gtd-open').hidden = sug;
         $('#gtd-ph-title').textContent = card.title;
         $('#gtd-ph-meta').innerHTML = `<span>${esc(card.where)}</span><span class="gtd-pill">${card.age}일째</span>` +
             (card.rule_label ? `<span>${esc(card.rule_label)}</span>` : '');
@@ -132,6 +161,19 @@
         const it = d.item;
         $('#gtd-ph-title').textContent = it.name;
         const meta = [];
+        if (it.kind === 'suggest') {
+            meta.push(`<span>${esc(it.source || '제안')}</span>`, `<span class="gtd-pill">${esc(it.made_date)} 제안</span>`);
+            if (it.when_hint) meta.push(`<span class="gtd-pill">언제쯤 ${esc(it.when_hint)}</span>`);
+            if (it.status !== 'new') meta.push(`<span class="gtd-pill">${it.status === 'accepted' ? '넣음' : '안 함'}</span>`);
+            $('#gtd-ph-meta').innerHTML = meta.join('');
+            if (it.notes && it.notes.trim()) {
+                $('#gtd-notes').hidden = false;
+                $('#gtd-notes').open = true;
+                $('#gtd-notes-body').textContent = it.notes;
+            }
+            renderThread(d.chat, null, d.actions);
+            return;
+        }
         meta.push(`<span>${esc(it.project ? '프로젝트: ' + it.project : (it.list || '') + (it.area ? ' · ' + it.area : ''))}</span>`);
         if (it.kind === 'project') meta.push('<span class="gtd-pill">프로젝트</span>');
         if (it.tags) meta.push(`<span class="gtd-pill">${esc(it.tags)}</span>`);
@@ -163,7 +205,9 @@
         // 추천은 눌러야 받는다(누를 때마다 구독 5시간 한도를 조금 쓴다)
         if (!(chat || []).some((m) => m.role === 'assistant') && !err) {
             parts.push('<button type="button" class="gtd-ask-rec primary-btn" id="gtd-ask-rec">Claude 추천 받기</button>' +
-                '<div class="gtd-msg is-sys">누르면 Claude 가 처리 방법을 추천합니다. 아래 단추로 바로 처리해도 됩니다.</div>');
+                `<div class="gtd-msg is-sys">${isSug(S.cur)
+                    ? '누르면 Claude 가 넣을지, 넣는다면 어디(Inbox·다음행동·U10·U30·프로젝트·날짜)에 둘지 추천합니다. 아래 단추로 바로 처리해도 됩니다.'
+                    : '누르면 Claude 가 처리 방법을 추천합니다. 아래 단추로 바로 처리해도 됩니다.'}</div>`);
         }
         th.innerHTML = parts.join('');
         th.scrollTop = th.scrollHeight;
@@ -182,6 +226,8 @@
         case 'move': return placeLabel(r.to) + ' 로 옮김';
         case 'trash': return 'Things 휴지통으로(되살릴 수 있음)';
         case 'skip': return '이번엔 넘어감';
+        case 'accept': return (r.title ? `'${r.title}' 로 ` : '') + (r.to && r.to !== 'inbox' ? placeLabel(r.to) : 'Inbox') + '에 넣기' + (r.date ? ` · ${r.date}` : '');
+        case 'reject': return '넣지 않음(다시 제안하지 않음)';
         default: return '';
         }
     }
@@ -231,9 +277,21 @@
         renderThread(d.chat, null, again.ok ? again.actions : []);
     }
 
-    async function act(rec) {
-        if (!S.cur || S.busy) return;
-        const card = S.cur;
+    async function act(rec, cardArg) {
+        const card = cardArg || S.cur;
+        if (!card || S.busy) return;
+        if (cardArg && S.cur !== cardArg) {
+            // 목록 카드의 단추로 바로 처리: 상담 칸을 열지 않고 반영한다
+            S.busy = true;
+            const d = await postJSON('/gtd/api/act', Object.assign({ id: card.id, rule: card.rule, summary: '' }, rec));
+            S.busy = false;
+            if (!d.ok) { toast(d.error); return; }
+            showUndo(d.action);
+            markDone(card.id, d.action.kind);
+            renderCards();
+            refreshSide();
+            return;
+        }
         setBusy(true, 'Things 에 반영하는 중…');
         const d = await postJSON('/gtd/api/act', Object.assign({ id: card.id, rule: card.rule, summary: S.summary || '' }, rec));
         setBusy(false);
@@ -254,6 +312,17 @@
 
     function markDone(id, label) {
         GROUPS.forEach((g) => listOf(g).forEach((x) => { if (x.id === id) { x.state = 'done'; x.done_label = label; } }));
+        const left = listOf('suggest').filter((x) => x.state !== 'done').length;
+        const b = $('[data-c="suggest"]');
+        if (b && S.data) b.textContent = left;
+    }
+
+    // 제안을 Things 에 바로 넣는 기본값: Inbox, 언제쯤이 오늘 이후면 그날로
+    function sugAccept(card) {
+        const today = new Date(Date.now() + 9 * 36e5).toISOString().slice(0, 10);
+        const rec = { action: 'accept', label: 'Things에 넣기', to: 'inbox' };
+        if (card.when_hint && card.when_hint >= today) rec.date = card.when_hint;
+        return rec;
     }
 
     // ---------------- 직접 처리(빠른 단추) ----------------
@@ -267,11 +336,18 @@
     }
 
     function openQ(q) {
-        const f = $('#gtd-qform'), inp = $('#gtd-qinput'), sel = $('#gtd-qto');
+        const f = $('#gtd-qform'), inp = $('#gtd-qinput'), sel = $('#gtd-qto'), dt = $('#gtd-qdate');
         f.hidden = false;
         f.dataset.q = q;
-        inp.hidden = false; sel.hidden = true;
-        if (q === 'next_action') {
+        inp.hidden = false; sel.hidden = true; dt.hidden = true;
+        if (q === 'accept') {
+            $('#gtd-qlabel').textContent = '넣을 제목 · 둘 곳 · 날짜(비우면 날짜 없이)';
+            inp.type = 'text'; inp.value = S.cur ? S.cur.title : '';
+            sel.hidden = false; dt.hidden = false;
+            sel.innerHTML = [['inbox', 'Inbox']].concat(places().filter(([v]) => v.startsWith('project:') || v.startsWith('area:')))
+                .map(([v, l]) => `<option value="${esc(v)}">${esc(l)}</option>`).join('');
+            dt.value = S.cur && S.cur.when_hint ? S.cur.when_hint : '';
+        } else if (q === 'next_action') {
             $('#gtd-qlabel').textContent = S.item && S.item.kind === 'project'
                 ? '이 프로젝트의 다음 행동(동사로 시작하는 몸 동작)' : '다음 행동으로 바꿀 제목과 둘 곳';
             inp.type = 'text'; inp.value = S.item && S.item.kind === 'project' ? '' : (S.cur ? S.cur.title : '');
@@ -470,10 +546,16 @@
         box.innerHTML = html;
     }
 
+    // 폰 폭에서는 통계·내역 칸을 숨기므로 읽지도 않는다(넓어지면 그때 읽는다)
+    const PHONE = matchMedia('(max-width: 640px)');
+    let sideStale = true;
     function refreshSide() {
+        if (PHONE.matches) { sideStale = true; return; }
+        sideStale = false;
         loadStats();
         loadHist(false);
     }
+    PHONE.addEventListener('change', () => { if (!PHONE.matches && sideStale) refreshSide(); });
 
     // ---------------- 이벤트 ----------------
     function bind() {
@@ -485,6 +567,15 @@
             renderCards();
         });
         $('#gtd-cards').addEventListener('click', (e) => {
+            const sa = e.target.closest('[data-sa]');
+            if (sa) {
+                const c = findCard(sa.dataset.id);
+                if (!c || c.state === 'done') return;
+                sa.disabled = true;
+                act(sa.dataset.sa === 'accept' ? sugAccept(c) : { action: 'reject', label: '안 함' }, c)
+                    .finally(() => { sa.disabled = false; });
+                return;
+            }
             const b = e.target.closest('.gtd-cardi');
             if (!b) return;
             const c = findCard(b.dataset.id);
@@ -503,6 +594,13 @@
             const b = e.target.closest('[data-q]');
             if (b) quick(b.dataset.q);
         });
+        $('#gtd-squick').addEventListener('click', (e) => {
+            const b = e.target.closest('[data-sq]');
+            if (!b || !S.cur) return;
+            if (b.dataset.sq === 'accept') act(sugAccept(S.cur));
+            else if (b.dataset.sq === 'reject') act({ action: 'reject', label: '안 함' });
+            else openQ('accept');
+        });
         $('#gtd-qcancel').addEventListener('click', closeQ);
         $('#gtd-qform').addEventListener('submit', (e) => {
             e.preventDefault();
@@ -515,6 +613,12 @@
                 act({ action: 'set_when', date: v });
             } else if (q === 'move') {
                 act({ action: 'move', to });
+            } else if (q === 'accept') {
+                const rec = { action: 'accept', to };
+                if (v && S.cur && v !== S.cur.title) rec.title = v;
+                const dv = $('#gtd-qdate').value;
+                if (dv) rec.date = dv;
+                act(rec);
             }
         });
         const ta = $('#gtd-text');

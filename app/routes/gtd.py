@@ -1,4 +1,4 @@
-# GTD 검토 탭: Things 후보를 카드로 보고, 할 일마다 Claude 와 상담해 단추로 처리하고, 처리 내역·주별 통계를 본다
+# GTD 검토 탭: Things 후보와 6블록 제안을 카드로 보고, 한 건씩 Claude 와 상담해 단추로 처리하고, 처리 내역·주별 통계를 본다
 import json
 import threading
 import time
@@ -7,6 +7,7 @@ from datetime import date, datetime, timedelta
 from fastapi import APIRouter, Request
 from fastapi.responses import JSONResponse
 
+from app import config, suggest_store
 from app.common import templates
 from app.db import get_conn, get_settings
 from app.integrations import gtd
@@ -22,8 +23,8 @@ _CHAT_LOCK = threading.Lock()
 
 KIND_LABEL = {"complete": "완료", "next_action": "다음 행동", "add_next": "다음 행동 추가",
               "set_when": "날짜 지정", "someday": "Someday", "move": "이동", "trash": "삭제",
-              "skip": "넘김"}
-RULE_LABEL = {"inbox": "Inbox", "stalled": "다음 행동 없는 프로젝트", "stale": "오래 묵음"}
+              "skip": "넘김", "accept": "제안 → Things", "reject": "제안 안 함", "suggest": "제안 처리"}
+RULE_LABEL = {"inbox": "Inbox", "stalled": "다음 행동 없는 프로젝트", "stale": "오래 묵음", "suggest": "6블록 제안"}
 STALE_SHOW = 30
 
 
@@ -42,6 +43,51 @@ async def _body(request: Request) -> dict:
 
 def _today() -> str:
     return gtd.now_kst().date().isoformat()
+
+
+def _sconn():
+    # 경로를 부를 때마다 계산한다(시험에서 config.DB_PATH 를 임시 폴더로 바꾸면 따라간다)
+    return suggest_store.connect(config.DB_PATH.parent / "suggest.db")
+
+
+def _sug_row(sid: int, conn=None):
+    c = conn or _sconn()
+    try:
+        r = c.execute("SELECT * FROM suggestion WHERE id = ?", (sid,)).fetchone()
+        return dict(r) if r else None
+    finally:
+        if conn is None:
+            c.close()
+
+
+def _sug_snap(r: dict) -> dict:
+    """제안 한 건을 상세 칸이 쓰는 모양으로(kind=suggest)."""
+    return {"kind": "suggest", "id": f"sg{r['id']}", "name": r["title"], "notes": r.get("reason") or "",
+            "source": r.get("source") or "", "made_date": r["made_date"], "when_hint": r.get("when_hint") or "",
+            "status": r["status"], "list": "", "project": "", "area": "", "tags": ""}
+
+
+def _sug_cards() -> list[dict]:
+    try:
+        conn = _sconn()
+    except Exception:
+        return []
+    try:
+        rows = [dict(r) for r in conn.execute(
+            "SELECT * FROM suggestion WHERE status = 'new' ORDER BY made_date DESC, id")]
+    finally:
+        conn.close()
+    today = gtd.now_kst().date()
+    out = []
+    for r in rows:
+        try:
+            age = max(0, (today - date.fromisoformat(r["made_date"])).days)
+        except ValueError:
+            age = 0
+        out.append({"id": f"sg{r['id']}", "title": r["title"], "where": r.get("source") or "제안",
+                    "rule": "suggest", "rule_label": RULE_LABEL["suggest"], "age": age,
+                    "notes": (r.get("reason") or "")[:80], "when_hint": r.get("when_hint") or ""})
+    return out
 
 
 def _model() -> str:
@@ -90,9 +136,12 @@ def gtd_candidates(force: int = 0):
         daily.append(_card(x, slot=x.get("slot"), state=state,
                            done_label=KIND_LABEL.get(done.get(x["id"]), "Things 에서 처리")))
     pick = lambda g, n=None: [_card(x) for x in groups[g] if x["id"] not in done][:n]
+    sug = _sug_cards()
+    counts = {k: len(v) for k, v in groups.items()}
+    counts["suggest"] = len(sug)
     return {"ok": True, "source": data["source"], "at": data["at"], "daily": daily,
             "inbox": pick("inbox"), "stalled": pick("stalled"), "stale": pick("stale", STALE_SHOW),
-            "counts": {k: len(v) for k, v in groups.items()}, "done_today": len(done)}
+            "suggest": sug, "counts": counts, "done_today": len(done)}
 
 
 def _chat_rows(conn, tid: str) -> list[dict]:
@@ -113,12 +162,19 @@ def _action_row(r) -> dict:
 
 @router.get("/gtd/api/item/{tid}")
 def gtd_item(tid: str):
-    if not gtd.valid_id(tid):
+    sid = gtd.sug_id(tid)
+    if sid is None and not gtd.valid_id(tid):
         return _err("잘못된 할 일 id")
-    try:
-        snap = gtd.snapshot(tid)
-    except GtdError as ex:
-        return _err(str(ex), 503)
+    if sid is not None:
+        r = _sug_row(sid)
+        if not r:
+            return _err("제안을 찾지 못했습니다.", 404)
+        snap = _sug_snap(r)
+    else:
+        try:
+            snap = gtd.snapshot(tid)
+        except GtdError as ex:
+            return _err(str(ex), 503)
     with get_conn() as conn:
         chat = _chat_rows(conn, tid)
         acts = [_action_row(r) for r in conn.execute(
@@ -143,14 +199,20 @@ def _today_slots(conn) -> str:
 def _prompt(snap: dict, rule: str, age: int, history: list[dict], conn) -> str:
     pa = gtd.projects_and_areas()
     now = gtd.now_kst()
-    item = {k: snap.get(k) for k in ("kind", "name", "project", "area", "list", "tags", "activation", "due")}
-    item["notes"] = (snap.get("notes") or "")[:1200]
-    if snap.get("open_todos") is not None:
-        item["open_todos"] = snap["open_todos"]
+    if snap.get("kind") == "suggest":
+        item = {"title": snap["name"], "reason": snap["notes"][:1200], "source": snap["source"],
+                "made_date": snap["made_date"], "when_hint": snap["when_hint"]}
+        head = ["제안(JSON 자료): " + json.dumps(item, ensure_ascii=False)]
+    else:
+        item = {k: snap.get(k) for k in ("kind", "name", "project", "area", "list", "tags", "activation", "due")}
+        item["notes"] = (snap.get("notes") or "")[:1200]
+        if snap.get("open_todos") is not None:
+            item["open_todos"] = snap["open_todos"]
+        head = [f"후보 규칙: {RULE_LABEL.get(rule, rule or '직접 고름')} · {age}일째",
+                "할 일(JSON 자료): " + json.dumps(item, ensure_ascii=False)]
     parts = [
         f"지금: {now.strftime('%Y-%m-%d %H:%M')} ({'월화수목금토일'[now.weekday()]}요일)",
-        f"후보 규칙: {RULE_LABEL.get(rule, rule or '직접 고름')} · {age}일째",
-        "할 일(JSON 자료): " + json.dumps(item, ensure_ascii=False),
+        *head,
         "옮길 수 있는 프로젝트: " + ", ".join(pa.get("projects", [])[:80]),
         "영역: " + ", ".join(pa.get("areas", [])),
         "오늘 6블록:\n" + _today_slots(conn),
@@ -159,7 +221,8 @@ def _prompt(snap: dict, rule: str, age: int, history: list[dict], conn) -> str:
         parts.append("지금까지 대화:\n" + "\n".join(
             f"{'매킷' if h['role'] == 'user' else '너'}: {h['text']}" for h in history[-12:]))
     else:
-        parts.append("처음 상담이다. 이 할 일을 어떻게 처리할지 추천해 달라.")
+        parts.append("처음 상담이다. " + ("이 제안을 Things 에 넣을지, 넣는다면 어디에 넣을지 추천해 달라."
+                                          if snap.get("kind") == "suggest" else "이 할 일을 어떻게 처리할지 추천해 달라."))
     return "\n\n".join(parts)
 
 
@@ -168,7 +231,7 @@ async def gtd_chat(request: Request):
     body = await _body(request)
     tid = str(body.get("id") or "")
     text = str(body.get("text") or "").strip()[:2000]
-    if not gtd.valid_id(tid):
+    if gtd.sug_id(tid) is None and not gtd.valid_id(tid):
         return _err("잘못된 할 일 id")
     from starlette.concurrency import run_in_threadpool
     try:
@@ -184,10 +247,17 @@ def _chat_sync(tid: str, text: str, rule: str, age: int):
             return _err("이 할 일은 아직 답을 기다리는 중입니다.", 409)
         _CHAT_BUSY.add(tid)
     try:
-        try:
-            snap = gtd.snapshot(tid)
-        except GtdError as ex:
-            return _err(str(ex), 503)
+        sid = gtd.sug_id(tid)
+        if sid is not None:
+            r = _sug_row(sid)
+            if not r:
+                return _err("제안을 찾지 못했습니다.", 404)
+            snap = _sug_snap(r)
+        else:
+            try:
+                snap = gtd.snapshot(tid)
+            except GtdError as ex:
+                return _err(str(ex), 503)
         if not snap:
             return _err("Things 에서 이 할 일을 찾지 못했습니다(이미 처리했을 수 있습니다).", 404)
         ts = gtd.now_kst().isoformat(timespec="seconds")
@@ -198,10 +268,11 @@ def _chat_sync(tid: str, text: str, rule: str, age: int):
             history = _chat_rows(conn, tid)
             prompt = _prompt(snap, rule, age, history, conn)
         try:
-            raw = gtd.claude(prompt, _model())
+            raw = (gtd.claude(prompt, _model(), system=gtd.SYSTEM_SUGGEST) if sid is not None
+                   else gtd.claude(prompt, _model()))
         except GtdError as ex:
             return _err(str(ex), 502)
-        reply, recs, summary = gtd.split_reply(raw)
+        reply, recs, summary = gtd.split_reply(raw, sug=sid is not None)
         ts2 = gtd.now_kst().isoformat(timespec="seconds")
         with get_conn() as conn:
             conn.execute("INSERT INTO gtd_chat (things_id, ts, role, text, recs) VALUES (?, ?, 'assistant', ?, ?)",
@@ -325,14 +396,17 @@ def _record(conn, tid, snap, rec, detail, summary, rule, undo):
 async def gtd_act(request: Request):
     body = await _body(request)
     tid = str(body.get("id") or "")
-    if not gtd.valid_id(tid):
+    sid = gtd.sug_id(tid)
+    if sid is None and not gtd.valid_id(tid):
         return _err("잘못된 할 일 id")
-    rec = gtd.clean_rec(body)
+    rec = gtd.clean_rec(body, sug=sid is not None)
     if not rec:
         return _err("처리 내용이 올바르지 않습니다(제목·날짜·옮길 곳을 확인해 주세요).")
     from starlette.concurrency import run_in_threadpool
-    return await run_in_threadpool(_act_sync, tid, rec, str(body.get("rule") or "")[:20],
-                                   str(body.get("summary") or "")[:200])
+    summary = str(body.get("summary") or "")[:200]
+    if sid is not None:
+        return await run_in_threadpool(_act_suggest, sid, rec, summary)
+    return await run_in_threadpool(_act_sync, tid, rec, str(body.get("rule") or "")[:20], summary)
 
 
 def _act_sync(tid: str, rec: dict, rule: str, summary: str):
@@ -361,6 +435,109 @@ def _act_sync(tid: str, rec: dict, rule: str, summary: str):
         return {"ok": True, "action": _action_row(row)}
 
 
+def _sug_add(r: dict, rec: dict) -> tuple[str, str]:
+    """제안을 Things 에 새 할 일로 넣고 (새 id, 사람이 읽는 내용) 을 준다. 영역은 Inbox 에 넣은 뒤 옮긴다."""
+    to = rec.get("to", "inbox")
+    _check_place(to)
+    title = rec.get("title") or r["title"]
+    notes = "\n".join(x for x in (r.get("reason") or "",
+                                   f"(6블록 제안 · {r.get('source') or '엔진'} · {r['made_date']})") if x)
+    args = ["add", title, "--notes", notes]
+    kind, _, name = to.partition(":")
+    if kind == "project":
+        args += ["--to", name]
+    d = rec.get("date") or ""
+    if d and d < _today():
+        d = ""      # 지난 날짜로 잡으면 곧바로 밀린 일이 되므로 날짜 없이 넣는다
+    if d:
+        args += ["--when", d]
+    new_id = gtd.things_cmd(*args).get("id") or ""
+    if not new_id:
+        raise GtdError("Things 에 넣었지만 새 할 일 id 를 받지 못했습니다. Things Inbox 를 확인해 주세요.")
+    if kind == "area":
+        try:
+            gtd.things_cmd("move", new_id, to)
+        except GtdError as ex:
+            try:
+                gtd.things_cmd("trash", new_id)
+            except GtdError:
+                raise GtdError(f"{ex} 새 할 일은 Inbox 에 남았습니다.") from None
+            raise
+    where = "Inbox" if to == "inbox" else name
+    return new_id, f"'{title}' → {where}" + (f" · {d}" if d else "")
+
+
+def _act_suggest(sid: int, rec: dict, summary: str):
+    """제안 카드 처리: accept 는 Things 에 새 할 일을 넣고 제안을 수락으로, reject 는 거절로 적는다."""
+    tid = f"sg{sid}"
+    a = rec["action"]
+    with _WRITE_LOCK:
+        r = _sug_row(sid)
+        if not r:
+            return _err("제안을 찾지 못했습니다.", 404)
+        if r["status"] != "new":
+            return _err("이미 처리한 제안입니다.", 409)
+        undo = {"sid": sid}
+        if a == "accept":
+            try:
+                undo["new_id"], detail = _sug_add(r, rec)
+            except GtdError as ex:
+                return _err(str(ex), 502)
+        else:
+            detail = "넣지 않음(다시 제안하지 않음)"
+
+        def rollback(stage: str):
+            note = []
+            if undo.get("new_id"):
+                try:
+                    gtd.things_cmd("trash", undo["new_id"])
+                    note.append("Things 에 넣은 할 일은 휴지통으로 보냈습니다.")
+                except GtdError as ex2:
+                    note.append(f"Things 에 넣은 할 일을 지우지 못했습니다: {ex2}")
+            if stage == "record":
+                c = _sconn()
+                try:
+                    suggest_store.restore(c, sid)
+                finally:
+                    c.close()
+            return " ".join(note)
+
+        try:
+            c = _sconn()
+            try:
+                ok = suggest_store.decide(c, sid, "accepted" if a == "accept" else "rejected")
+            finally:
+                c.close()
+        except Exception as ex:
+            return _err(f"제안 상태를 적지 못했습니다({type(ex).__name__}). {rollback('decide')}", 500)
+        if not ok:
+            return _err(f"그 사이 다른 곳에서 처리된 제안입니다. {rollback('decide')}", 409)
+        snap = {"name": r["title"]}
+        try:
+            with get_conn() as conn:
+                row = _record(conn, tid, snap, rec, detail, summary, "suggest", undo)
+        except Exception as ex:
+            return _err(f"처리 기록을 저장하지 못했습니다({type(ex).__name__}). 제안은 되살렸습니다. "
+                        f"{rollback('record')}", 500)
+        return {"ok": True, "action": _action_row(row)}
+
+
+def _undo_suggest(r, undo: dict):
+    """제안 처리 되돌리기: 넣은 할 일을 휴지통으로(아직 열린 채일 때만) 보내고 제안을 새 것으로 되살린다."""
+    if r["action"] == "accept":
+        nid = undo.get("new_id") or ""
+        cur = gtd.snapshot(nid) if nid else None
+        if cur and cur.get("list") != "Trash":
+            if cur.get("status") != "open":
+                raise GtdError("Things 에서 이미 완료한 할 일이라 되돌리지 않았습니다.")
+            gtd.things_cmd("trash", nid)
+    c = _sconn()
+    try:
+        suggest_store.restore(c, undo.get("sid") or gtd.sug_id(r["things_id"]))
+    finally:
+        c.close()
+
+
 @router.post("/gtd/api/undo/{aid}")
 def gtd_undo(aid: int):
     with _WRITE_LOCK:
@@ -377,8 +554,15 @@ def gtd_undo(aid: int):
             return _err("이 할 일은 그 뒤에 또 처리했습니다. 최근 처리부터 되돌려 주세요.", 409)
         undo = json.loads(r["undo_json"] or "{}")
         tid, a = r["things_id"], r["action"]
+        if a in gtd.SUG_ACTIONS:
+            try:
+                _undo_suggest(r, undo)
+            except GtdError as ex:
+                return _err(f"되돌리지 못했습니다. {ex}", 502)
+            except Exception as ex:
+                return _err(f"되돌리지 못했습니다({type(ex).__name__}).", 500)
         # 처리 뒤 Things 에서 제목을 손댔으면 덮어쓰지 않는다(Codex 검토 5)
-        if a not in ("complete", "add_next", "skip", "trash"):
+        if a not in ("complete", "add_next", "skip", "trash", *gtd.SUG_ACTIONS):
             try:
                 cur = gtd.snapshot(tid)
             except GtdError as ex:
@@ -391,7 +575,8 @@ def gtd_undo(aid: int):
             if undo.get("new_loc") and gtd.location_of(cur) != undo["new_loc"]:
                 return _err("처리 뒤 Things 에서 위치가 바뀌어 되돌리지 않았습니다.", 409)
         try:
-            _revert(a, tid, undo)
+            if a not in gtd.SUG_ACTIONS:
+                _revert(a, tid, undo)
         except GtdError as ex:
             return _err(f"되돌리지 못했습니다. {ex}", 502)
         try:
@@ -441,7 +626,7 @@ def sync_logbook(force: bool = False) -> dict:
         return _log_state
 
 
-STAT_KINDS = ("complete", "next_action", "set_when", "someday", "move", "trash")
+STAT_KINDS = ("complete", "next_action", "set_when", "someday", "move", "trash", "suggest")
 
 
 def _monday(d: date) -> date:
@@ -465,7 +650,7 @@ def gtd_stats(weeks: int = 12, refresh: int = 0):
         for r in conn.execute("SELECT day, action FROM gtd_action WHERE undone_at IS NULL AND day >= ? "
                               "AND action NOT IN ('complete', 'skip')", (first.isoformat(),)):
             d = date.fromisoformat(r["day"])
-            k = "next_action" if r["action"] == "add_next" else r["action"]
+            k = {"add_next": "next_action", "accept": "suggest", "reject": "suggest"}.get(r["action"], r["action"])
             wk[_monday(d).isoformat()][k] += 1
             by_wd[d.weekday()] += 1
         snaps = [dict(r) for r in conn.execute(
@@ -485,7 +670,7 @@ def gtd_stats(weeks: int = 12, refresh: int = 0):
 
 HIST_KINDS = {"all": None, "complete": ("complete",), "next_action": ("next_action", "add_next"),
               "set_when": ("set_when",), "someday": ("someday",), "move": ("move",),
-              "trash": ("trash",), "skip": ("skip",)}
+              "trash": ("trash",), "skip": ("skip",), "suggest": ("accept", "reject")}
 
 
 @router.get("/gtd/api/history")

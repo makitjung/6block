@@ -165,7 +165,8 @@ def test_sync_page_and_approve(client):
     r = client.get("/sync")
     assert r.status_code == 200 and "보고서" in r.text and "2026-12-19/B1/1" in r.text
     assert "쓰기가 지금 돌고 있지 않습니다" in r.text
-    assert "/sync" in client.get("/suggest").text and "기다리는 제안 1건" in client.get("/suggest").text
+    page = client.get("/suggest").text     # 옛 제안함 주소는 GTD 탭 제안 묶음으로 간다(승인함 링크가 그 위에)
+    assert "/sync" in page and "기다리는 제안 1건" in page and "gtd-sync" in page
     r = client.post(f"/sync/approve/{pid}", follow_redirects=False)
     assert r.status_code == 303
     r = client.post(f"/sync/reject/{pid}", follow_redirects=False)     # 이미 승인한 것은 못 바꾼다

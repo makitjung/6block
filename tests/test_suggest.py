@@ -1,21 +1,54 @@
-# 제안함(suggest_store·/suggest 탭) 시험: 중복·거절 기억, 수락 시 Things 실패면 제안 유지
+# 제안 시험: suggest_store 중복·거절 기억, GTD 탭 제안 묶음의 넣기·안 함·되돌리기·통계, 옛 /suggest 주소 이동
+import pytest
+
 import app.config as cfg
+import app.integrations.gtd as gtd
 from app import suggest_store
-from app.integrations import things
 
 
 def _db():
     return suggest_store.connect(cfg.DB_PATH.parent / "suggest.db")
 
 
-def _seed(title="회로 기출 풀기"):
+def _seed(title="회로 기출 풀기", when=""):
     conn = _db()
     conn.execute("DELETE FROM suggestion")
     conn.commit()
-    suggest_store.add(conn, "2026-12-18", [{"title": title, "reason": "r", "source": "장기표", "when": ""}])
+    suggest_store.add(conn, "2026-12-18", [{"title": title, "reason": "시험이 다가옴", "source": "장기표", "when": when}])
     sid = conn.execute("SELECT id FROM suggestion").fetchone()[0]
     conn.close()
     return sid
+
+
+def _status(sid):
+    conn = _db()
+    try:
+        return conn.execute("SELECT status FROM suggestion WHERE id = ?", (sid,)).fetchone()[0]
+    finally:
+        conn.close()
+
+
+@pytest.fixture
+def things(monkeypatch, client):
+    """가짜 Things: add 는 새 id 를 주고, 넣은 할 일을 기억한다."""
+    st, calls = {}, []
+
+    def cmd(*args):
+        calls.append(args)
+        if args[0] == "add":
+            if "--to" in args and args[args.index("--to") + 1] == "없는곳":
+                raise gtd.GtdError("Things 쓰기 실패: 없는 프로젝트")
+            nid = f"NewTodo{len(st) + 1:06d}"
+            st[nid] = {"id": nid, "name": args[1], "status": "open", "list": "Inbox"}
+            return {"ok": True, "id": nid}
+        if args[0] == "trash":
+            st[args[1]]["list"] = "Trash"
+        return {"ok": True}
+
+    monkeypatch.setattr(gtd, "things_cmd", cmd)
+    monkeypatch.setattr(gtd, "snapshot", lambda tid: dict(st[tid]) if tid in st else None)
+    monkeypatch.setattr(gtd, "projects_and_areas", lambda: {"projects": ["U10", "U30"], "areas": ["🔝다음행동"]})
+    return st, calls
 
 
 def test_add_skips_duplicate_and_rejected():
@@ -26,29 +59,106 @@ def test_add_skips_duplicate_and_rejected():
     assert suggest_store.add(conn, "2026-12-19", [{"title": "회로기출 풀기!"}]) == 0
     assert suggest_store.add(conn, "2026-12-19", [{"title": "제어 1장 읽기"}, {"title": ""}]) == 1
     assert not suggest_store.decide(conn, sid, "accepted")   # 이미 처리된 것은 못 바꾼다
+    assert suggest_store.restore(conn, sid) and not suggest_store.restore(conn, sid)
     conn.close()
 
 
-def test_page_and_reject(client):
+def test_old_address_goes_to_gtd(client):
+    _seed()
+    r = client.get("/suggest", follow_redirects=False)
+    assert r.status_code == 307 and r.headers["location"] == "/gtd?g=suggest"
+    page = client.get("/gtd").text
+    assert 'data-g="suggest"' in page and 'href="/suggest"' not in page
+
+
+def test_candidates_include_suggestions(client, things):
+    sid = _seed(when="2099-01-02")
+    d = client.get("/gtd/api/candidates").json()
+    assert d["counts"]["suggest"] == 1
+    card = d["suggest"][0]
+    assert card["id"] == f"sg{sid}" and card["rule"] == "suggest" and card["when_hint"] == "2099-01-02"
+    it = client.get(f"/gtd/api/item/sg{sid}").json()
+    assert it["item"]["kind"] == "suggest" and it["item"]["notes"] == "시험이 다가옴"
+
+
+def test_accept_to_inbox_with_date_then_undo(client, things):
+    st, calls = things
+    sid = _seed(when="2099-01-02")
+    r = client.post("/gtd/api/act", json={"id": f"sg{sid}", "action": "accept", "to": "inbox",
+                                          "date": "2099-01-02"}).json()
+    assert r["ok"] and r["action"]["action"] == "accept"
+    add = calls[0]
+    assert add[1] == "회로 기출 풀기" and "--when" in add and "2099-01-02" in add and "--to" not in add
+    assert "시험이 다가옴" in add[add.index("--notes") + 1]
+    assert _status(sid) == "accepted"
+    assert client.get("/gtd/api/candidates").json()["counts"]["suggest"] == 0
+    # 같은 제안을 또 누르면 거절(두 번 들어가지 않음)
+    assert client.post("/gtd/api/act", json={"id": f"sg{sid}", "action": "accept"}).status_code == 409
+    stats = client.get("/gtd/api/stats").json()
+    assert stats["weeks"][-1]["suggest"] == 1 and "suggest" in stats["kinds"]
+    hist = client.get("/gtd/api/history?kind=suggest").json()["items"]
+    assert len(hist) == 1 and hist[0]["kind"] == "제안 → Things"
+    u = client.post(f"/gtd/api/undo/{r['action']['id']}").json()
+    assert u["ok"] and _status(sid) == "new"
+    assert ("trash", "NewTodo000001") in calls
+
+
+def test_accept_to_area_moves_and_renames(client, things):
+    st, calls = things
     sid = _seed()
-    r = client.get("/suggest")
-    assert r.status_code == 200 and "회로 기출 풀기" in r.text
-    r = client.post(f"/suggest/{sid}/reject", follow_redirects=False)
-    assert r.status_code == 303
-    conn = _db()
-    assert conn.execute("SELECT status FROM suggestion WHERE id = ?", (sid,)).fetchone()[0] == "rejected"
-    conn.close()
+    r = client.post("/gtd/api/act", json={"id": f"sg{sid}", "action": "accept", "to": "area:🔝다음행동",
+                                          "title": "회로 기출 3회분 풀기"}).json()
+    assert r["ok"]
+    assert calls[0][1] == "회로 기출 3회분 풀기"
+    assert calls[1] == ("move", "NewTodo000001", "area:🔝다음행동")
 
 
-def test_accept_keeps_new_when_things_fails(client, monkeypatch):
+def test_accept_past_date_dropped_and_failure_keeps_new(client, things):
+    st, calls = things
     sid = _seed()
-    monkeypatch.setattr(things, "add_todo", lambda t: False)
-    client.post(f"/suggest/{sid}/accept", follow_redirects=False)
-    conn = _db()
-    assert conn.execute("SELECT status FROM suggestion WHERE id = ?", (sid,)).fetchone()[0] == "new"
-    conn.close()
-    monkeypatch.setattr(things, "add_todo", lambda t: True)
-    client.post(f"/suggest/{sid}/accept", follow_redirects=False)
-    conn = _db()
-    assert conn.execute("SELECT status FROM suggestion WHERE id = ?", (sid,)).fetchone()[0] == "accepted"
-    conn.close()
+    r = client.post("/gtd/api/act", json={"id": f"sg{sid}", "action": "accept", "to": "project:없는곳"})
+    assert r.status_code == 502 and _status(sid) == "new"
+    r = client.post("/gtd/api/act", json={"id": f"sg{sid}", "action": "accept", "to": "project:U10",
+                                          "date": "2000-01-01"}).json()
+    assert r["ok"] and "--when" not in calls[-1] and calls[-1][-2:] == ("--to", "U10")
+
+
+def test_reject_and_undo(client, things):
+    st, calls = things
+    sid = _seed()
+    r = client.post("/gtd/api/act", json={"id": f"sg{sid}", "action": "reject"}).json()
+    assert r["ok"] and _status(sid) == "rejected" and not calls
+    assert client.post(f"/gtd/api/undo/{r['action']['id']}").json()["ok"]
+    assert _status(sid) == "new"
+
+
+def test_undo_refuses_when_todo_completed(client, things):
+    st, calls = things
+    sid = _seed()
+    r = client.post("/gtd/api/act", json={"id": f"sg{sid}", "action": "accept"}).json()
+    st["NewTodo000001"]["status"] = "completed"
+    u = client.post(f"/gtd/api/undo/{r['action']['id']}")
+    assert u.status_code == 502 and _status(sid) == "accepted"
+
+
+def test_bad_suggestion_action_rejected(client, things):
+    sid = _seed()
+    # Things 할 일용 처리(complete 등)는 제안에 쓸 수 없다
+    assert client.post("/gtd/api/act", json={"id": f"sg{sid}", "action": "complete"}).status_code == 400
+    assert client.post("/gtd/api/act", json={"id": f"sg{sid}", "action": "accept",
+                                             "to": "list:Someday"}).status_code == 400
+
+
+def test_suggestion_chat_uses_suggest_prompt(client, things, monkeypatch):
+    sid = _seed()
+    seen = {}
+
+    def fake_claude(prompt, model, timeout=150, system=gtd.SYSTEM):
+        seen["system"], seen["prompt"] = system, prompt
+        return ('넣는 게 좋겠습니다.\n```json\n{"recs":[{"action":"accept","label":"U30","to":"project:U30"},'
+                '{"action":"complete"}],"summary":"넣기"}\n```')
+    monkeypatch.setattr(gtd, "claude", fake_claude)
+    d = client.post("/gtd/api/chat", json={"id": f"sg{sid}"}).json()
+    assert d["ok"] and seen["system"] is gtd.SYSTEM_SUGGEST and "제안(JSON 자료)" in seen["prompt"]
+    recs = d["chat"][-1]["recs"]["recs"]
+    assert recs == [{"action": "accept", "label": "U30", "to": "project:U30"}]   # complete 는 걸러진다

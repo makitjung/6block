@@ -5,7 +5,7 @@
 <section class="hero gtd-hero">
     <div class="hero-date">
         <div class="hero-date-main">GTD 검토</div>
-        <div class="hero-date-sub">Things 할 일을 한 건씩 Claude 와 상담하고, 단추로 처리합니다</div>
+        <div class="hero-date-sub">Things 할 일과 6블록 제안을 한 건씩 Claude 와 상담하고, 단추로 처리합니다</div>
     </div>
     <div class="hero-actions gtd-hero-actions">
         <label class="gtd-model" title="상담에 쓰는 Claude 모델(구독 5시간 한도에서 빠집니다, API 요금 없음)">
@@ -32,7 +32,9 @@
             <button type="button" role="tab" data-g="inbox" aria-selected="false">Inbox <b data-c="inbox"></b></button>
             <button type="button" role="tab" data-g="stalled" aria-selected="false">프로젝트 <b data-c="stalled"></b></button>
             <button type="button" role="tab" data-g="stale" aria-selected="false">묵은 일 <b data-c="stale"></b></button>
+            <button type="button" role="tab" data-g="suggest" aria-selected="false">제안 <b data-c="suggest"></b></button>
         </div>
+        {% set sy_n = sync_new_count() %}<a class="gtd-sync" id="gtd-sync" href="/sync" hidden>6블록 칸 배치 승인함{% if sy_n %} · 기다리는 제안 {{ sy_n }}건{% endif %} →</a>
         <div class="gtd-cards" id="gtd-cards" aria-live="polite">
             <p class="gtd-empty">Things 에서 후보를 읽는 중…</p>
         </div>
@@ -60,11 +62,17 @@
             <button type="button" data-q="trash">휴지통</button>
             <button type="button" data-q="skip">넘김</button>
         </div>
+        <div class="gtd-quick" id="gtd-squick" aria-label="제안 직접 처리" hidden>
+            <button type="button" data-sq="accept">Things에 넣기</button>
+            <button type="button" data-sq="place">넣을 곳·날짜…</button>
+            <button type="button" data-sq="reject">안 함</button>
+        </div>
         <form class="gtd-qform" id="gtd-qform" hidden>
             <label id="gtd-qlabel" for="gtd-qinput"></label>
             <div class="gtd-qrow">
                 <input id="gtd-qinput" autocomplete="off">
                 <select id="gtd-qto"></select>
+                <input id="gtd-qdate" type="date" aria-label="날짜(선택)" hidden>
                 <button type="submit" class="primary-btn">적용</button>
                 <button type="button" class="ghost-btn" id="gtd-qcancel">취소</button>
             </div>
@@ -113,6 +121,7 @@
             <button type="button" data-k="move" aria-pressed="false">이동</button>
             <button type="button" data-k="trash" aria-pressed="false">삭제</button>
             <button type="button" data-k="skip" aria-pressed="false">넘김</button>
+            <button type="button" data-k="suggest" aria-pressed="false">제안</button>
         </div>
     </div>
     <div id="gtd-hist-list"></div>
@@ -127,10 +136,10 @@
 
 <style>
 .viz-root, .gtd-main, .gtd-hist {
-    --s1: #257de0; --s2: #f47230; --s3: #00b894; --s4: #f2a600; --s5: #ee7fac; --s6: #008a17;
+    --s1: #257de0; --s2: #f47230; --s3: #00b894; --s4: #f2a600; --s5: #ee7fac; --s6: #008a17; --s7: #6a4ce2;
 }
 :root[data-theme="dark"] .viz-root, :root[data-theme="dark"] .gtd-main, :root[data-theme="dark"] .gtd-hist {
-    --s1: #338ced; --s2: #e76624; --s3: #00a888; --s4: #d28e05; --s5: #e24d8b; --s6: #0aac23;
+    --s1: #338ced; --s2: #e76624; --s3: #00a888; --s4: #d28e05; --s5: #e24d8b; --s6: #0aac23; --s7: #9887ef;
 }
 .gtd-hero { display: flex; justify-content: space-between; align-items: center; gap: 12px; flex-wrap: wrap; }
 .gtd-hero-actions { flex-wrap: wrap; }
@@ -145,10 +154,10 @@
 .gtd-main { display: grid; grid-template-columns: minmax(300px, 380px) minmax(0, 1fr); gap: 12px; align-items: start; }
 .gtd-main .card { margin-bottom: 0; min-width: 0; }
 .gtd-list { padding: 12px; }
-.gtd-seg { display: grid; grid-template-columns: repeat(4, minmax(0, 1fr)); gap: 4px; background: var(--surface-3); border-radius: var(--r-md); padding: 3px; margin-bottom: 10px; }
-.gtd-seg button { font: inherit; font-size: 12.5px; border: 0; background: transparent; color: var(--text-muted); border-radius: var(--r-sm); padding: 7px 2px; cursor: pointer; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; min-height: 36px; }
+.gtd-seg { display: grid; grid-template-columns: repeat(5, minmax(0, 1fr)); gap: 4px; background: var(--surface-3); border-radius: var(--r-md); padding: 3px; margin-bottom: 10px; }
+.gtd-seg button { font: inherit; font-size: 12.5px; border: 0; background: transparent; color: var(--text-muted); border-radius: var(--r-sm); padding: 5px 1px; line-height: 1.25; cursor: pointer; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; min-height: 36px; }
 .gtd-seg button[aria-selected="true"] { background: var(--surface); color: var(--accent); box-shadow: var(--sh-1); font-weight: 600; }
-.gtd-seg b { font-weight: 600; font-variant-numeric: tabular-nums; }
+.gtd-seg b { display: block; font-weight: 600; font-variant-numeric: tabular-nums; }
 .gtd-cards { display: flex; flex-direction: column; gap: 6px; max-height: 62vh; overflow-y: auto; overscroll-behavior: contain; }
 .gtd-cardi { display: block; width: 100%; text-align: left; font: inherit; color: var(--text); background: var(--surface); border: 1px solid var(--border); border-radius: var(--r-md); padding: 10px 12px; cursor: pointer; transition: border-color .15s, background .15s; }
 .gtd-cardi:hover { background: var(--surface-hover); }
@@ -201,7 +210,18 @@
 .gtd-quick { display: flex; flex-wrap: wrap; gap: 6px; }
 .gtd-quick button, .gtd-kinds button { font: inherit; font-size: 12.5px; color: var(--text-soft); background: var(--surface); border: 1px solid var(--border); border-radius: var(--r-pill); padding: 6px 12px; cursor: pointer; min-height: 34px; }
 .gtd-quick button:hover, .gtd-kinds button:hover { background: var(--surface-hover); }
-.gtd-quick button[data-q="trash"] { color: var(--danger); }
+.gtd-quick button[data-q="trash"], .gtd-quick button[data-sq="reject"] { color: var(--danger); }
+.gtd-quick button[data-sq="accept"] { color: var(--accent); border-color: var(--accent); font-weight: 600; }
+.gtd-quick[hidden] { display: none; }
+.gtd-sync { display: block; font-size: 13px; color: var(--accent); background: var(--accent-soft); border-radius: var(--r-md); padding: 8px 12px; margin-bottom: 8px; text-decoration: none; }
+.gtd-sync[hidden] { display: none; }
+.gtd-sugw { display: flex; flex-direction: column; gap: 6px; }
+.gtd-sugw.is-done { opacity: .9; }
+.gtd-sug-acts { display: flex; gap: 6px; padding-left: 2px; }
+.gtd-sug-acts button { font: inherit; font-size: 12.5px; border: 1px solid var(--border); background: var(--surface); color: var(--text-soft); border-radius: var(--r-pill); padding: 5px 12px; min-height: 32px; cursor: pointer; }
+.gtd-sug-acts button[data-sa="accept"] { color: var(--accent); border-color: var(--accent); font-weight: 600; }
+.gtd-sug-acts button:hover { background: var(--surface-hover); }
+.gtd-sug-acts button:disabled { opacity: .5; }
 .gtd-kinds button[aria-pressed="true"] { background: var(--accent-soft); color: var(--accent-soft-text); border-color: transparent; font-weight: 600; }
 .gtd-qform { background: var(--surface-2); border-radius: var(--r-md); padding: 10px; }
 .gtd-qform label { font-size: 12.5px; color: var(--text-muted); }
@@ -290,6 +310,10 @@
     .gtd-msg { max-width: 92%; }
     body.gtd-sheet { overflow: hidden; }
     body.gtd-sheet .tabbar { display: none; }
+}
+/* 폰 폭(6블록 공통 기준 640px 이하): 카드 목록과 상담창만. 요약·그래프·내역은 아이패드·PC 에서 본다 */
+@media (max-width: 640px) {
+    .gtd-tiles, .gtd-stats, .gtd-hist { display: none; }
 }
 </style>
 <script src="/static/gtd.js?v={{ asset_ver() }}" defer></script>
