@@ -143,7 +143,6 @@
             $('#gtd-notes-body').textContent = it.notes;
         }
         renderThread(d.chat, null, d.actions);
-        if (!d.chat.length && it.status === 'open') send('');
     }
 
     function fmtTime(ts) {
@@ -161,7 +160,12 @@
             parts.push(`<div class="gtd-msg is-sys">${fmtTime(a.ts)} ${esc(a.kind)} · ${esc(a.detail)}${a.undone ? ' (되돌림)' : ''}</div>`);
         });
         if (err) parts.push(`<div class="gtd-msg is-err">${esc(err)}</div>`);
-        th.innerHTML = parts.join('') || '<div class="gtd-msg is-sys">아직 상담이 없습니다.</div>';
+        // 추천은 눌러야 받는다(누를 때마다 구독 5시간 한도를 조금 쓴다)
+        if (!(chat || []).some((m) => m.role === 'assistant') && !err) {
+            parts.push('<button type="button" class="gtd-ask-rec primary-btn" id="gtd-ask-rec">Claude 추천 받기</button>' +
+                '<div class="gtd-msg is-sys">누르면 Claude 가 처리 방법을 추천합니다. 아래 단추로 바로 처리해도 됩니다.</div>');
+        }
+        th.innerHTML = parts.join('');
         th.scrollTop = th.scrollHeight;
         const last = (chat || []).filter((m) => m.role === 'assistant').pop();
         const rr = last && last.recs ? last.recs : null;
@@ -488,6 +492,9 @@
         });
         $('#gtd-reload').addEventListener('click', () => loadCandidates(true));
         $('#gtd-back').addEventListener('click', () => { S.cur = null; showPanel(false); renderCards(); });
+        $('#gtd-thread').addEventListener('click', (e) => {
+            if (e.target.closest('#gtd-ask-rec')) send('');
+        });
         $('#gtd-recs').addEventListener('click', (e) => {
             const b = e.target.closest('.gtd-rec');
             if (b) act(S.recs[+b.dataset.i]);
