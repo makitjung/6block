@@ -278,3 +278,11 @@ def test_기록_저장에_실패하면_Things_를_원래대로_돌린다(fake, m
     r = fake["client"].post("/gtd/api/act", json={"id": TID, "action": "complete"})
     assert r.status_code == 500 and "원래대로 돌렸습니다" in r.json()["error"]
     assert fake["st"][TID]["status"] == "open"
+
+
+def test_처리_뒤_Things_에서_옮겼으면_되돌리지_않는다(fake):
+    c = fake["client"]
+    a = c.post("/gtd/api/act", json={"id": TID, "action": "someday"}).json()["action"]["id"]
+    fake["st"][TID].update(list="Anytime")
+    assert c.post(f"/gtd/api/undo/{a}").status_code == 409
+    assert fake["st"][TID]["list"] == "Anytime"

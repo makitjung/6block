@@ -261,6 +261,7 @@ def _apply(rec: dict, tid: str, snap: dict) -> tuple[str, dict]:
                 raise GtdError(f"{ex} 제목은 '{rec['title']}' 로 바뀐 채 남았습니다. Things 에서 확인해 주세요.") from None
             raise
         undo["new_title"] = rec["title"]
+        undo["new_loc"] = rec.get("to") or undo["old_loc"]
         return f"→ '{rec['title']}' · {rec.get('to', '')}", undo
     if a == "add_next":
         if snap.get("kind") != "project":
@@ -273,9 +274,11 @@ def _apply(rec: dict, tid: str, snap: dict) -> tuple[str, dict]:
         return f"{rec['date']} 에 할 일로", undo
     if a == "someday":
         gtd.things_cmd("move", tid, "list:Someday")
+        undo["new_loc"] = "list:Someday"
         return "Someday 로", undo
     if a == "move":
         gtd.things_cmd("move", tid, rec["to"])
+        undo["new_loc"] = rec["to"]
         return f"{rec['to']} 로 옮김", undo
     if a == "trash":
         gtd.things_cmd("trash", tid)
@@ -382,16 +385,23 @@ def gtd_undo(aid: int):
                 return _err(str(ex), 503)
             if not cur:
                 return _err("Things 에서 이 할 일을 찾지 못해 되돌리지 않았습니다.", 404)
-            if undo.get("new_title") and cur["name"] != undo["new_title"]:
+            if "new_title" in undo and cur["name"] != undo["new_title"]:
                 return _err("처리 뒤 Things 에서 제목이 바뀌어 되돌리지 않았습니다.", 409)
+            # 처리 뒤 Things 에서 다른 곳으로 옮겼으면 그 변경을 덮어쓰지 않는다(Codex 검토 2회차 4)
+            if undo.get("new_loc") and gtd.location_of(cur) != undo["new_loc"]:
+                return _err("처리 뒤 Things 에서 위치가 바뀌어 되돌리지 않았습니다.", 409)
         try:
             _revert(a, tid, undo)
         except GtdError as ex:
             return _err(f"되돌리지 못했습니다. {ex}", 502)
-        with get_conn() as conn:
-            conn.execute("UPDATE gtd_action SET undone_at = ? WHERE id = ?",
-                         (gtd.now_kst().isoformat(timespec="seconds"), aid))
-            row = conn.execute("SELECT * FROM gtd_action WHERE id = ?", (aid,)).fetchone()
+        try:
+            with get_conn() as conn:
+                conn.execute("UPDATE gtd_action SET undone_at = ? WHERE id = ?",
+                             (gtd.now_kst().isoformat(timespec="seconds"), aid))
+                row = conn.execute("SELECT * FROM gtd_action WHERE id = ?", (aid,)).fetchone()
+        except Exception as ex:
+            return _err(f"Things 는 되돌렸지만 기록을 고치지 못했습니다({type(ex).__name__}). "
+                        "다시 누르지 말고 Things 에서 상태를 확인해 주세요.", 500)
     return {"ok": True, "action": _action_row(row)}
 
 
