@@ -2,6 +2,7 @@
 
 ## 정체
 - 매킷 1인용 Plan-Do-See 대시보드. 화면: /today 오늘, /week 주간, /plan 장기(계획 막대), /reflect 고결감, /analytics, /data, /settings.
+- /gtd GTD 검토(2026-12-20): Things 후보 카드 → 할 일별 Claude 상담(claude -p, 구독 한도, 모델은 설정 gtd_model) → 단추 처리(things.py)·오늘 것 되돌리기, 주별 처리 그래프·내역. 표 gtd_action·gtd_chat·gtd_logbook·gtd_inbox_snap. 격리 서버에서 실제 Things 로 보려면 serve_isolated.py --real-gtd.
 - 구글 캘린더(iCal 읽기·블록 내보내기 쓰기), Things3(AppleScript, Today 목록·완료 양방향), AI 연동이 있다.
 - 맥미니에서 상시 구동, 휴대폰은 Tailscale serve(HTTPS) → 127.0.0.1:8000 으로 PWA 접속. 인증이 없으므로 이 구성을 풀지 않는다.
 - 자세한 기능·주의사항은 README.md 가 원본이다. 모든 시각은 KST 고정.
