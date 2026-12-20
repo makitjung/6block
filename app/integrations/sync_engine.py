@@ -618,7 +618,7 @@ def write_report(log_path, summary: dict, acts: list, mode: str, extra: dict | N
                                ensure_ascii=False) + "\n")
             for a in acts:
                 f.write(json.dumps({"at": summary["at"], "mode": mode, **a}, ensure_ascii=False) + "\n")
-    tmp = latest.with_suffix(".tmp")
+    tmp = latest.with_suffix(f".{os.getpid()}.tmp")   # 회차마다 다른 임시 파일
     tmp.write_text(json.dumps({**summary, "mode": mode, "digest": digest, "actions": acts}, ensure_ascii=False),
                    encoding="utf-8")
     os.replace(tmp, latest)   # 읽는 쪽이 반쯤 쓴 파일을 보지 않게 통째로 바꾼다
@@ -690,6 +690,14 @@ def main(argv=None):
         if not sync_apply.write_enabled():
             print(f"쓰기가 꺼져 있다({sync_apply.WRITE_ENV}=1 이 아님)", file=sys.stderr)
             return 3
+        # 쓰기 회차는 한 번에 하나만(5분 작업과 손으로 돌린 회차가 겹쳐 같은 칸을 두 번 쓰지 않게)
+        import fcntl
+        lock = open(Path(a.sync_db).with_suffix(".lock"), "w")
+        try:
+            fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        except BlockingIOError:
+            print("다른 쓰기 회차가 도는 중이라 이번 회차는 건너뜀", file=sys.stderr)
+            return 0
         res = sync_apply.run_apply(blocks_db=a.blocks_db or config.DB_PATH, things_db=things_db,
                                    sync_db=a.sync_db, base_url=a.base_url, days=a.days, use_cal=not a.no_cal,
                                    now=now, things_writer=sync_apply.FakeThings() if a.fake_things else None,

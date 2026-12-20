@@ -217,3 +217,18 @@ def test_live_mode_and_apply_report(tmp_path, world):
     old = time.time() - 3600
     os.utime(latest, (old, old))
     assert sa.live_mode(latest) == ""                       # 20분 넘게 안 돌면 꺼진 것으로 본다
+
+
+def test_apply_runs_one_at_a_time(tmp_path, monkeypatch):
+    """쓰기 회차가 이미 잠금을 잡고 있으면 새 회차는 아무것도 안 하고 끝난다."""
+    import fcntl
+    monkeypatch.setenv(sa.WRITE_ENV, "1")
+    db = tmp_path / "sync.db"
+    held = open(db.with_suffix(".lock"), "w")
+    fcntl.flock(held, fcntl.LOCK_EX | fcntl.LOCK_NB)
+    called = []
+    monkeypatch.setattr(sa, "run_apply", lambda **k: called.append(k) or {})
+    rc = se.main(["--apply", "--once", "--quiet", "--no-cal", "--sync-db", str(db), "--things-db", "x",
+                  "--log", str(tmp_path / "l.log")])
+    assert rc == 0 and not called
+    held.close()
