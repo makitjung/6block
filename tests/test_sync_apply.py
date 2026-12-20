@@ -290,6 +290,10 @@ def test_things_py_output_with_u2028_in_notes(monkeypatch):
     out = 'log line\n{"ok": true, "id": "X", "value": "첫 줄 둘째 줄"}\n'
     monkeypatch.setattr(subprocess, "run", lambda *a, **k: subprocess.CompletedProcess(a, 0, out, ""))
     assert sa.ThingsWriter()._things_py("set-when", "X", "2026-12-21")["id"] == "X"
+    bad = '{"ok": false, "error": "없는 할 일\u2028메모"}\n'
+    monkeypatch.setattr(subprocess, "run", lambda *a, **k: subprocess.CompletedProcess(a, 1, bad, ""))
+    with pytest.raises(sa.WriteError, match="없는 할 일"):
+        sa.ThingsWriter()._things_py("set-when", "X", "2026-12-21")
     monkeypatch.setattr(subprocess, "run", lambda *a, **k: subprocess.CompletedProcess(a, 1, "망가짐", "err"))
     with pytest.raises(sa.WriteError):
         sa.ThingsWriter()._things_py("set-when", "X", "2026-12-21")
