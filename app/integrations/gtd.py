@@ -90,7 +90,7 @@ function run(argv) {
   const out = {today: bulk(T.lists.byName("Today").toDos, true), projects: [], recurring: [], inbox_tags: {}, handoff: []};
   // 다른 프로젝트로 넘긴 할 일(태그 '→…'): AIHub 'aihub passed' 장부와 같은 판정(열린 것, 넘긴 날=마지막 '[날짜 처리' 줄, 없으면 만든 날)
   const hseen = new Set();
-  T.tags.name().filter(n => n.indexOf("→") === 0).forEach(n => T.tags.byName(n).toDos().forEach(t => {
+  T.tags.name().filter(n => n.indexOf("→") === 0 && n.length > 1).forEach(n => T.tags.byName(n).toDos().forEach(t => {
     if (t.status() !== "open" || hseen.has(t.id())) return;
     hseen.add(t.id());
     const a = t.activationDate();
