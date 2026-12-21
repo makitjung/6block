@@ -105,7 +105,7 @@
     }
 
     function doneCardHTML(r) {
-        const src = r.source === 'chat' ? ' · 대화' : '';
+        const src = r.source === 'chat' ? ' · 대화' : r.source === 'chat-tab' ? ' · 상담창 대화' : '';
         return `<div class="gtd-donec${r.id === S.justDone ? ' is-new' : ''}">
             <span class="gtd-donek" aria-hidden="true">✓</span>
             <div class="gtd-doneb"><div class="gtd-ct">${esc(r.title || '(제목 없음)')}</div>
@@ -370,10 +370,18 @@
     function renderThread(chat, err, actions) {
         const th = $('#gtd-thread');
         const parts = [];
-        (chat || []).forEach((m) => {
-            parts.push(`<div class="gtd-msg ${m.role === 'user' ? 'is-u' : 'is-a'}">${esc(m.text)}<span class="gtd-msg-t">${fmtTime(m.ts)}</span></div>`);
+        const inChat = new Set();      // 대화로 처리한 것은 그 답에 결과와 되돌리기 단추를 붙인다(아래 처리 줄에서는 뺀다)
+        (chat || []).forEach((m, i) => {
+            const rc = (m.role === 'assistant' && m.recs) || {};
+            const a = rc.done && (actions || []).find((x) => x.id === rc.done);
+            if (a) inChat.add(a.id);
+            const btn = a && a.undone ? '<div class="gtd-msg-b">(되돌림)</div>'
+                : a && a.undoable ? `<div class="gtd-msg-b"><button type="button" data-tundo="${a.id}">되돌리기</button></div>`
+                    : rc.confirm && i === chat.length - 1
+                        ? '<div class="gtd-msg-b"><button type="button" data-say="네">네</button><button type="button" data-say="아니요">아니요</button></div>' : '';
+            parts.push(`<div class="gtd-msg ${m.role === 'user' ? 'is-u' : 'is-a'}">${esc(m.text)}${btn}<span class="gtd-msg-t">${fmtTime(m.ts)}</span></div>`);
         });
-        (actions || []).slice().reverse().forEach((a) => {
+        (actions || []).filter((a) => !inChat.has(a.id)).reverse().forEach((a) => {
             parts.push(`<div class="gtd-msg is-sys">${fmtTime(a.ts)} ${esc(a.kind)} · ${esc(a.detail)}${a.undone ? ' (되돌림)' : ''}</div>`);
         });
         if (err) parts.push(`<div class="gtd-msg is-err">${esc(err)}</div>`);
@@ -447,7 +455,8 @@
             $('#gtd-thread').insertAdjacentHTML('beforeend', `<div class="gtd-msg is-u">${esc(text)}</div>`);
         }
         setBusy(true, `Claude(${$('#gtd-model').value})가 생각하는 중… 보통 10~40초`);
-        const d = await postJSON('/gtd/api/chat', { id: card.id, text, rule: card.rule, age: card.age });
+        const d = await postJSON('/gtd/api/chat', { id: card.id, text, rule: card.rule, age: card.age,
+            grp: grpOf(card, {}), summary: ($('#gtd-sum') && $('#gtd-sum').value.trim()) || '' });
         if (S.cur !== card) { S.busy = false; return; }
         setBusy(false);
         if (!d.ok) {
@@ -457,7 +466,19 @@
             return;
         }
         const again = await api('/gtd/api/item/' + encodeURIComponent(card.id));
-        renderThread(d.chat, null, again.ok ? again.actions : []);
+        renderThread(d.chat, null, again.ok ? again.actions : d.action ? [d.action] : []);
+        if (!d.action) return;
+        // 말로 처리됐다: 목록·배지는 단추로 처리한 것과 같게 맞추고, 결과를 보도록 이 할 일은 열어 둔다
+        markDone(d.action);
+        renderCards();
+        refreshSide();
+        closeQ();
+        if (!again.ok || !again.item || isSug(card)) return;
+        const it = S.item = again.item;
+        $('#gtd-ph-title').textContent = it.name;
+        $$('#gtd-quick button').forEach((b) => { b.disabled = it.status !== 'open' || it.list === 'Trash'; });
+        if (it.kind === 'project') renderProjTodos(card, it.open_todos || []);
+        if (d.action.action === 'place') loadPlace('', false);
     }
 
     async function act(rec, cardArg) {
@@ -896,6 +917,9 @@
         $('#gtd-parent').addEventListener('click', () => { if (S.cur && S.cur.parent) openItem(S.cur.parent); });
         $('#gtd-thread').addEventListener('click', (e) => {
             if (e.target.closest('#gtd-ask-rec')) send('');
+            const say = e.target.closest('[data-say]'), un = e.target.closest('[data-tundo]');
+            if (say) send(say.dataset.say);
+            if (un && !S.busy) { un.disabled = true; const c = S.cur; undo(+un.dataset.tundo).then(() => { if (S.cur === c) openItem(c); }); }
         });
         $('#gtd-recs').addEventListener('click', (e) => {
             const b = e.target.closest('.gtd-rec');

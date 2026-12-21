@@ -84,14 +84,14 @@
             <label class="gtd-chk" id="gtd-qchk" hidden><input type="checkbox"> 확인용(확인만 하면 되는 일 · Things 태그 '확인용', 회차·칸 배치에서 빠짐)</label>
         </form>
         <form class="gtd-ask" id="gtd-ask">
-            <textarea id="gtd-text" rows="2" placeholder="Claude 에게 물어보거나 사정을 적어 주세요 (Enter 보내기 · Shift+Enter 줄바꿈)"></textarea>
+            <textarea id="gtd-text" rows="2" placeholder="말로 처리해도 됩니다. 예: 네 제안대로 / 내일로 미뤄 (Enter 보내기)"></textarea>
             <button type="submit" class="primary-btn" id="gtd-send">보내기</button>
         </form>
     </section>
     <section class="card gtd-panel-empty" id="gtd-panel-empty">
         <div class="gtd-pe-in">
             <div class="gtd-pe-t">왼쪽에서 할 일을 고르세요</div>
-            <div class="gtd-pe-s">고른 뒤 'Claude 추천 받기'를 누르면 처리 방법을 추천합니다. 추천 단추를 누르면 Things 에 바로 반영되고, 오늘 처리한 것은 되돌릴 수 있습니다.</div>
+            <div class="gtd-pe-s">고른 뒤 'Claude 추천 받기'를 누르면 처리 방법을 추천합니다. 추천 단추를 누르거나 대화로 "네 제안대로"처럼 말하면 Things 에 바로 반영되고, 오늘 처리한 것은 되돌릴 수 있습니다.</div>
         </div>
     </section>
 </div>
@@ -197,6 +197,8 @@
 .gtd-msg.is-sys { align-self: center; background: transparent; color: var(--text-muted); font-size: 12px; padding: 2px 8px; }
 .gtd-msg.is-err { align-self: stretch; max-width: none; background: var(--danger-soft); color: var(--danger); font-size: 13px; }
 .gtd-ask-rec { align-self: center; margin: 16px 0 2px; min-height: 44px; padding: 0 22px; }
+.gtd-msg-b { display: flex; gap: 8px; margin-top: 8px; }
+.gtd-msg-b button { min-height: 36px; padding: 0 14px; border: 1px solid var(--border); border-radius: 10px; background: var(--surface); color: var(--text); font-size: 13px; cursor: pointer; }
 .gtd-msg-t { display: block; font-size: 11px; opacity: .65; margin-top: 4px; }
 .gtd-think { align-self: flex-start; display: inline-flex; gap: 8px; align-items: center; color: var(--text-muted); font-size: 13px; padding: 8px 12px; }
 .gtd-dots { display: inline-flex; gap: 3px; }

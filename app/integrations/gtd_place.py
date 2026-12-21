@@ -40,13 +40,15 @@ def read_world(first: date, now: datetime, use_cal: bool = True):
     return slots, events
 
 
-def options(title: str, tags, day: str = "", now: datetime | None = None, use_cal: bool = True) -> dict:
-    """그 날(없으면 오늘)부터 허용 빈 칸 후보를 최대 3개. 후보마다 첫 칸이 다르다."""
+def options(title: str, tags, day: str = "", now: datetime | None = None, use_cal: bool = True,
+            block: str = "") -> dict:
+    """그 날(없으면 오늘)부터 허용 빈 칸 후보를 최대 3개. 후보마다 첫 칸이 다르다. block 을 주면 B 태그 대신 그 블록만."""
     now = now or datetime.now(KST)
     first = max(date.fromisoformat(day), now.date()) if day else now.date()
     slots, events = read_world(first, now, use_cal)
     free = se.free_slots(slots, events, now)
     n, btag = need_of(tags)
+    btag = block or btag
     task = {"title": title, "slots_needed": n, "btag": btag}
     out, taken = [], set()
     for _ in range(OPTIONS):

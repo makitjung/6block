@@ -17,6 +17,8 @@ TEST_DIR = pathlib.Path(
 )
 TEST_DIR.mkdir(parents=True, exist_ok=True)
 os.environ["SIXBLOCK_TEST_DIR"] = str(TEST_DIR)
+# 칸 배치는 이 포트의 서버 API 로 쓴다. 비워 두면 운영 서버(8000)로 가므로 늘 정해 둔다(2026-12-21)
+os.environ.setdefault("SIXBLOCK_TEST_PORT", "8024")
 
 # 외부 연동 환경값을 비운 뒤에 config 를 읽게 한다(load_dotenv 는 기존 환경값을 덮지 않는다).
 for _key in ("GCAL_ICAL_URL", "GCAL_ICAL_URL_2", "GCAL_WRITE_CALENDAR_ID",

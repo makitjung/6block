@@ -429,15 +429,148 @@ def _prompt(snap: dict, rule: str, age: int, history: list[dict], conn) -> str:
         *head,
         "옮길 수 있는 프로젝트: " + ", ".join(pa.get("projects", [])[:80]),
         "영역: " + ", ".join(pa.get("areas", [])),
+        "날짜표: " + ", ".join(f"{d.isoformat()}({'월화수목금토일'[d.weekday()]})" for d in
+                              (now.date() + timedelta(days=i) for i in range(15))),
         "오늘 6블록:\n" + _today_slots(conn),
     ]
+    acts = [f"{r['ts'][:16]} {KIND_LABEL.get(r['action'], r['action'])} · {r['detail'] or ''}"
+            + (" (되돌림)" if r["undone_at"] else "") for r in conn.execute(
+                "SELECT * FROM gtd_action WHERE things_id = ? OR grp = ? ORDER BY id DESC LIMIT 5",
+                (snap.get("id") or "", f"projects/{snap.get('id')}"))]
+    if acts:
+        parts.append("실제로 처리한 기록(최근부터): " + " / ".join(acts))
     if history:
         parts.append("지금까지 대화:\n" + "\n".join(
             f"{'매킷' if h['role'] == 'user' else '너'}: {h['text']}" for h in history[-12:]))
+        last = next((h["recs"] for h in reversed(history) if h["role"] == "assistant"), None)
+        if isinstance(last, dict) and (last.get("recs") or last.get("confirm")):
+            parts.append("직전 추천(JSON 자료): " + json.dumps(last.get("recs") or [last["confirm"]], ensure_ascii=False))
     else:
         parts.append("처음 상담이다. " + ("이 제안을 Things 에 넣을지, 넣는다면 어디에 넣을지 추천해 달라."
                                           if snap.get("kind") == "suggest" else "이 할 일을 어떻게 처리할지 추천해 달라."))
     return "\n\n".join(parts)
+
+
+# ---------------------------------------------------------------------------
+# 대화만으로 처리(2026-12-21): 짧은 승인어는 서버 규칙으로, 나머지 지시는 상담 답의 execute 로 읽어 단추와 같은 함수로 실행한다.
+# 실제로 했는지는 서버만 안다. '처리했습니다'는 실행이 성공했을 때 서버가 붙이고, 아니면 '이렇게 처리할까요?'로 끝낸다.
+# ---------------------------------------------------------------------------
+ASK = "이렇게 처리할까요?"
+_YES_RE = re.compile(r"(네+|넵|넹|예|응+|ㅇㅇ|그래요?|좋아요?|맞아요?)+")
+_NO_RE = re.compile(r"(아니요?|아뇨|아니야|ㄴㄴ|노|취소(해줘|할게요?)?|그만|됐어요?|하지마(세요)?|안할래요?|안해요?)+")
+_OK_RE = re.compile(r"(네|넵|예|응|그래|좋아요?)?(ㅇㅋ|오케이|오키|오케|ok|okay|"
+                    r"(그렇게|그대로|이대로|(네|니|너의|클로드)?(제안|추천)(한|해준)?(대로|으로))"
+                    r"(해|해줘요?|해주세요|하자|하죠|할게요?|진행해|진행해줘요?|진행해주세요|처리해|처리해줘요?|처리해주세요|부탁해요?)?)+")
+_CLAIM_RE = re.compile(r"(했|됐|었|았|겼|꿨|뤘|웠|렸|냈|혔|뒀|놨)습니다|(두|놓|하|처리하|옮기|넣|미루|바꾸|보내|버리|정하|잡)겠습니다"
+                       r"|둘게요|놓을게요|드리겠습니다|드릴게요|드렸습니다|할게요|미룰게요|옮길게요|넣을게요|보낼게요")
+_RETRY_SEC = 600        # 답을 못 받은 말을 빈칸 보내기로 다시 물을 때, 이 시간 안의 말만 지시로 본다
+
+
+def _norm(text: str) -> str:
+    return re.sub(r"[\s.!~,^]+", "", text).lower()
+
+
+def _honest(body: str, recs: list) -> str:
+    """실행하지 않은 답의 끝을 맞춘다. 한 것처럼 쓴 글이면 아직 안 했다고 밝힌다."""
+    if not body:
+        return ASK if recs else "어떻게 처리할지 조금 더 말씀해 주세요."
+    if _CLAIM_RE.search(body):
+        return body + "\n\n아직 Things 에 처리하지는 않았습니다. " + (ASK if recs else "어떻게 처리할지 말씀해 주세요.")
+    return body + "\n\n" + ASK if recs and not body.rstrip().endswith("?") else body
+
+
+def _last_action_id(conn, tid: str, since: str = "") -> int:
+    """이 할 일(프로젝트면 그 안의 할 일까지)의 마지막 처리 id. since 를 주면 그 시각부터 되돌리지 않은 것만."""
+    r = conn.execute("SELECT MAX(id) FROM gtd_action WHERE (things_id = ? OR grp = ?)" +
+                     (" AND undone_at IS NULL AND ts >= ?" if since else ""),
+                     (tid, f"projects/{tid}", *([since] if since else []))).fetchone()
+    return r[0] or 0
+
+
+def _needs_confirm(rec: dict, snap: dict) -> str:
+    """대화 승인이어도 한 번 더 물을 처리면 그 문구(휴지통, 프로젝트 완료)."""
+    if rec["action"] not in ("trash", "complete"):
+        return ""
+    project = snap.get("kind") == "project"
+    name = snap["name"]
+    if rec.get("target"):
+        project = False
+        name = next((t.get("name") for t in snap.get("open_todos") or [] if t.get("id") == rec["target"]), "남은 할 일")
+    n = len(snap.get("open_todos") or []) if project else 0
+    if rec["action"] == "trash":
+        return f"'{name}' " + (f"프로젝트를 남은 할 일 {n}건과 함께 " if n else "") + "휴지통으로 보낼까요?"
+    if project:
+        return f"'{name}' 프로젝트를 완료할까요?" + (f" 남은 할 일 {n}건도 함께 완료됩니다." if n else "")
+    return ""
+
+
+def _chat_place(tid: str, rec: dict, grp: str, summary: str):
+    """말로 시킨 칸 배치. 첫 후보에 넣되, 말한 날에 자리가 없으면 넣지 않고 다른 날을 물어본다."""
+    keys = rec.get("slots")
+    if not keys:
+        info = _place_info(tid)
+        if not info:
+            return _err("칸에 넣을 수 있는 할 일이 아닙니다(프로젝트·삭제된 할 일).", 409)
+        if _is_library({"id": tid, "title": info[0], "tags": info[1]}, _library_ids()):
+            return _err("확인용 할 일은 칸에 넣지 않습니다.", 409)
+        opts = gtd_place.options(*info, rec.get("date") or "", block=rec.get("block") or "")["options"]
+        if not opts:
+            return _err("7일 안에 넣을 수 있는 빈 칸이 없습니다.", 409)
+        keys = [p["slot"] for p in opts[0]]
+        if rec.get("date") and not keys[0].startswith(rec["date"]):
+            return {"ask": f"{rec['date']} 에는 넣을 빈 칸이 없습니다. {gtd_place.label(opts[0])} 에 넣을까요?",
+                    "rec": {**rec, "slots": keys}}
+    return _place_sync(tid, keys, "chat-tab", grp, summary)
+
+
+def _chat_exec(tid: str, rec: dict, rule: str, grp: str, summary: str, seen: int) -> dict:
+    """대화로 시킨 처리를 단추와 같은 함수로 실행한다. {"action", "warn"} · {"ask", "rec"} · {"error"}"""
+    rec = {k: v for k, v in rec.items() if k != "summary"}
+    if (rec.get("date") or "9") < _today():
+        return {"error": f"추천한 날짜({rec['date']})가 이미 지났습니다. 새 날짜를 말씀해 주세요."}
+    with get_conn() as conn:
+        if _last_action_id(conn, tid) != seen:
+            return {"error": "답을 기다리는 사이 다른 곳에서 이 할 일을 처리했습니다."}
+    try:
+        sid = gtd.sug_id(tid)
+        if sid is not None:
+            d = _act_suggest(sid, rec, summary, "chat-tab")
+        elif rec["action"] == "place":
+            d = _chat_place(tid, rec, grp, summary)
+        else:
+            parent, one = "", tid
+            if rec.get("target"):
+                parent, one = tid, rec.pop("target")
+            if parent or (rec["action"] == "add_next" and grp == "projects"):
+                grp = f"projects/{tid}"
+            d = _act_sync(one, rec, rule, summary, parent, "chat-tab", grp)
+    except Exception as ex:
+        return {"error": str(ex) if isinstance(ex, GtdError) else f"처리 중 오류({type(ex).__name__})"}
+    if isinstance(d, JSONResponse):
+        return {"error": json.loads(d.body)["error"]}
+    return d
+
+
+def _by_rule(said: str, prev: dict | None, summary: str, conn, tid: str) -> dict | None:
+    """Claude 를 부르지 않고 정해지는 말: 확인 질문의 네·아니요, 직전 추천에 대한 짧은 승인어."""
+    if not said or not prev or not isinstance(prev["recs"], dict):
+        return None
+    t, meta = _norm(said), prev["recs"]
+    if _last_action_id(conn, tid, prev["ts"]):
+        return None     # 그 뒤로 이미 처리했으면 옛 추천·질문을 짧은 말로 다시 실행하지 않는다
+    yes = bool(_YES_RE.fullmatch(t) or _OK_RE.fullmatch(t))
+    if meta.get("confirm"):
+        if yes:
+            return {"rec": meta["confirm"], "summary": meta.get("summary") or "", "confirmed": True}
+        return {"no": True} if _NO_RE.fullmatch(t) else None
+    # '네' 한마디는 서버가 붙인 '이렇게 처리할까요?' 뒤에서만 승인이다(다른 질문의 답일 수 있다)
+    if meta.get("recs") and (_OK_RE.fullmatch(t) or (yes and prev["text"].endswith(ASK))):
+        return {"rec": meta["recs"][0], "summary": summary or meta.get("summary") or ""}
+    return None
+
+
+def _same_rec(a: dict, b: dict) -> bool:
+    return a["action"] == b["action"] and a.get("target") == b.get("target")
 
 
 @router.post("/gtd/api/chat")
@@ -452,10 +585,12 @@ async def gtd_chat(request: Request):
         age = max(0, min(int(body.get("age") or 0), 100000))
     except (TypeError, ValueError):
         age = 0
-    return await run_in_threadpool(_chat_sync, tid, text, str(body.get("rule") or "")[:20], age)
+    grp = str(body.get("grp") or "")
+    return await run_in_threadpool(_chat_sync, tid, text, str(body.get("rule") or "")[:20], age,
+                                   grp if GRP_RE.match(grp) else "", " ".join(str(body.get("summary") or "").split())[:300])
 
 
-def _chat_sync(tid: str, text: str, rule: str, age: int):
+def _chat_sync(tid: str, text: str, rule: str, age: int, grp: str = "", summary: str = ""):
     with _CHAT_LOCK:
         if tid in _CHAT_BUSY:
             return _err("이 할 일은 아직 답을 기다리는 중입니다.", 409)
@@ -480,19 +615,50 @@ def _chat_sync(tid: str, text: str, rule: str, age: int):
                 conn.execute("INSERT INTO gtd_chat (things_id, ts, role, text) VALUES (?, ?, 'user', ?)",
                              (tid, ts, text))
             history = _chat_rows(conn, tid)
-            prompt = _prompt(snap, rule, age, history, conn)
-        try:
-            raw = (gtd.claude(prompt, _model(), system=gtd.SYSTEM_SUGGEST) if sid is not None
-                   else gtd.claude(prompt, _model()))
-        except GtdError as ex:
-            return _err(str(ex), 502)
-        reply, recs, summary = gtd.split_reply(raw, sug=sid is not None)
+            said = history[-1]["text"] if history and history[-1]["role"] == "user" and (
+                gtd.now_kst() - datetime.fromisoformat(history[-1]["ts"])).total_seconds() < _RETRY_SEC else ""
+            prev = history[-2] if said and len(history) > 1 and history[-2]["role"] == "assistant" else None
+            seen = _last_action_id(conn, tid)
+            todo = _by_rule(said, prev, summary, conn, tid)
+            prompt = "" if todo else _prompt(snap, rule, age, history, conn)
+        reply, recs, summ = "", [], ""
+        if not todo:
+            try:
+                raw = (gtd.claude(prompt, _model(), system=gtd.SYSTEM_SUGGEST) if sid is not None
+                       else gtd.claude(prompt, _model()))
+            except GtdError as ex:
+                return _err(str(ex), 502)
+            reply, recs, summ = gtd.split_reply(raw, sug=sid is not None)
+            ex = gtd.split_execute(raw, sug=sid is not None) if said and "?" not in said else None
+            if ex:
+                asked = prev["recs"].get("confirm") if prev and isinstance(prev["recs"], dict) else None
+                todo = {"rec": ex, "summary": ex["summary"], "confirmed": bool(asked) and _same_rec(asked, ex)}
+        meta, out = {"recs": recs, "summary": summ}, {}
+        if not todo:
+            reply = _honest(reply, recs)
+        elif todo.get("no"):
+            reply = "그대로 두었습니다. 다르게 처리하려면 말씀해 주세요."
+        else:
+            q = "" if todo.get("confirmed") else _needs_confirm(todo["rec"], snap)
+            out = ({"ask": q, "rec": todo["rec"]} if q
+                   else _chat_exec(tid, todo["rec"], rule, grp, todo["summary"], seen))
+            # 처리한 것처럼 쓴 본문은 버린다. 결과는 아래에서 서버가 실제 실행 결과로만 적는다
+            keep = reply + "\n\n" if reply and not _CLAIM_RE.search(reply) and not reply.rstrip().endswith(ASK) else ""
+            if out.get("ask"):
+                reply = keep + out["ask"]
+                meta = {"recs": [], "summary": todo["summary"], "confirm": out["rec"]}
+            elif out.get("error"):
+                reply = keep + f"처리하지 못했습니다. {out['error']}"
+            else:
+                a = out["action"]
+                reply = keep + f"처리했습니다: {a['kind']} · {a['detail']}" + (f"\n{out['warn']}" if out.get("warn") else "")
+                meta = {"recs": [], "summary": "", "done": a["id"]}
         ts2 = gtd.now_kst().isoformat(timespec="seconds")
         with get_conn() as conn:
             conn.execute("INSERT INTO gtd_chat (things_id, ts, role, text, recs) VALUES (?, ?, 'assistant', ?, ?)",
-                         (tid, ts2, reply, json.dumps({"recs": recs, "summary": summary}, ensure_ascii=False)))
+                         (tid, ts2, reply, json.dumps(meta, ensure_ascii=False)))
             chat = _chat_rows(conn, tid)
-        return {"ok": True, "chat": chat, "model": _model()}
+        return {"ok": True, "chat": chat, "model": _model(), "action": out.get("action")}
     finally:
         with _CHAT_LOCK:
             _CHAT_BUSY.discard(tid)
