@@ -461,6 +461,9 @@ _NO_RE = re.compile(r"(아니요?|아뇨|아니야|ㄴㄴ|노|취소(해줘|할�
 _OK_RE = re.compile(r"(네|넵|예|응|그래|좋아요?)?(ㅇㅋ|오케이|오키|오케|ok|okay|"
                     r"(그렇게|그대로|이대로|(네|니|너의|클로드)?(제안|추천)(한|해준)?(대로|으로))"
                     r"(해|해줘요?|해주세요|하자|하죠|할게요?|진행해|진행해줘요?|진행해주세요|처리해|처리해줘요?|처리해주세요|부탁해요?)?)+")
+# 확인 질문에는 '네' 말고 같은 처리를 다시 시키는 말도 승인이다. 그 밖의 말은 Claude 판단으로도 실행하지 않고 다시 묻는다
+_AGAIN_RE = {"trash": re.compile(r"(네|넵|예|응|어)?(휴지통(으로)?)?(보내|버려|지워|삭제해)(줘요?|주세요)?"),
+             "complete": re.compile(r"(네|넵|예|응|어)?(완료|완료해|완료처리해|끝내)(줘요?|주세요)?")}
 _CLAIM_RE = re.compile(r"(했|됐|었|았|겼|꿨|뤘|웠|렸|냈|혔|뒀|놨)습니다|(두|놓|하|처리하|옮기|넣|미루|바꾸|보내|버리|정하|잡)겠습니다"
                        r"|둘게요|놓을게요|드리겠습니다|드릴게요|드렸습니다|할게요|미룰게요|옮길게요|넣을게요|보낼게요")
 _RETRY_SEC = 600        # 답을 못 받은 말을 빈칸 보내기로 다시 물을 때, 이 시간 안의 말만 지시로 본다
@@ -471,11 +474,13 @@ def _norm(text: str) -> str:
 
 
 def _honest(body: str, recs: list) -> str:
-    """실행하지 않은 답의 끝을 맞춘다. 한 것처럼 쓴 글이면 아직 안 했다고 밝힌다."""
+    """실행하지 않은 답의 끝을 맞춘다. 한 것처럼 쓴 문장은 빼고 아직 안 했다고 밝힌다."""
     if not body:
         return ASK if recs else "어떻게 처리할지 조금 더 말씀해 주세요."
     if _CLAIM_RE.search(body):
-        return body + "\n\n아직 Things 에 처리하지는 않았습니다. " + (ASK if recs else "어떻게 처리할지 말씀해 주세요.")
+        kept = " ".join(x for x in re.split(r"(?<=[.!?])\s+", body) if not _CLAIM_RE.search(x)).strip()
+        return (kept + "\n\n" if kept else "") + "아직 Things 에 처리하지는 않았습니다. " + (
+            ASK if recs else "어떻게 처리할지 말씀해 주세요.")
     return body + "\n\n" + ASK if recs and not body.rstrip().endswith("?") else body
 
 
@@ -560,17 +565,14 @@ def _by_rule(said: str, prev: dict | None, summary: str, conn, tid: str) -> dict
         return None     # 그 뒤로 이미 처리했으면 옛 추천·질문을 짧은 말로 다시 실행하지 않는다
     yes = bool(_YES_RE.fullmatch(t) or _OK_RE.fullmatch(t))
     if meta.get("confirm"):
-        if yes:
-            return {"rec": meta["confirm"], "summary": meta.get("summary") or "", "confirmed": True}
+        again = _AGAIN_RE.get(meta["confirm"]["action"])
+        if yes or (again and again.fullmatch(t)):
+            return {"rec": meta["confirm"], "summary": summary or meta.get("summary") or "", "confirmed": True}
         return {"no": True} if _NO_RE.fullmatch(t) else None
     # '네' 한마디는 서버가 붙인 '이렇게 처리할까요?' 뒤에서만 승인이다(다른 질문의 답일 수 있다)
     if meta.get("recs") and (_OK_RE.fullmatch(t) or (yes and prev["text"].endswith(ASK))):
         return {"rec": meta["recs"][0], "summary": summary or meta.get("summary") or ""}
     return None
-
-
-def _same_rec(a: dict, b: dict) -> bool:
-    return a["action"] == b["action"] and a.get("target") == b.get("target")
 
 
 @router.post("/gtd/api/chat")
@@ -631,8 +633,7 @@ def _chat_sync(tid: str, text: str, rule: str, age: int, grp: str = "", summary:
             reply, recs, summ = gtd.split_reply(raw, sug=sid is not None)
             ex = gtd.split_execute(raw, sug=sid is not None) if said and "?" not in said else None
             if ex:
-                asked = prev["recs"].get("confirm") if prev and isinstance(prev["recs"], dict) else None
-                todo = {"rec": ex, "summary": ex["summary"], "confirmed": bool(asked) and _same_rec(asked, ex)}
+                todo = {"rec": ex, "summary": ex["summary"]}
         meta, out = {"recs": recs, "summary": summ}, {}
         if not todo:
             reply = _honest(reply, recs)

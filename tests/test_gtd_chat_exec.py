@@ -105,7 +105,7 @@ def test_실행하면_안_되는_execute(talk, text, ex):
 @pytest.mark.parametrize("body", ["말씀하신 대로 21일로 정해 두겠습니다.", "내일로 옮겼습니다.", "완료 처리했습니다.", "그날로 잡아 둘게요."])
 def test_실행하지_않았는데_한_것처럼_쓰면_아직_안_했다고_밝힌다(talk, body):
     t = talk["say"]("음 글쎄", _reply(body, [REC]))["chat"][-1]["text"]
-    assert "아직 Things 에 처리하지는 않았습니다" in t and t.endswith("이렇게 처리할까요?")
+    assert "아직 Things 에 처리하지는 않았습니다" in t and t.endswith("이렇게 처리할까요?") and body not in t
     t = talk["say"]("음 글쎄", _reply(body))["chat"][-1]["text"]
     assert t.endswith("어떻게 처리할지 말씀해 주세요.")
 
@@ -129,7 +129,12 @@ def test_휴지통은_한_번_묻고_네_라고_해야_보낸다(talk):
 def test_확인_질문에_다른_말로_같은_지시를_하면_다시_묻지_않고_다른_지시면_그것을_한다(talk):
     ex = {"action": "trash"}
     talk["say"]("휴지통", _reply("", [], "", ex))
-    assert talk["say"]("응 확 버려버려", _reply("", [], "", ex))["action"]["action"] == "trash"
+    # Claude 가 execute 를 붙여도, 분명한 승인이 아니면 실행하지 않고 다시 묻는다(Codex 검토)
+    r = talk["say"]("아직 하지 말고 설명해 줘", _reply("", [], "", ex))
+    assert r["action"] is None and "휴지통으로 보낼까요?" in r["chat"][-1]["text"] and talk["calls"] == []
+    assert talk["say"]("완료해", _reply("그럴까요?"))["action"] is None        # 휴지통 질문에 완료는 승인이 아니다
+    talk["say"]("휴지통", _reply("", [], "", ex))
+    assert talk["say"]("응 버려줘")["action"]["action"] == "trash"
     talk["st"][TID]["list"] = "Inbox"
     talk["say"]("휴지통", _reply("", [], "", ex))
     r = talk["say"]("그냥 내일로", _reply("", [], "", {"action": "set_when", "date": _day(1)}))

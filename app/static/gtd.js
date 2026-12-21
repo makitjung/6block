@@ -457,7 +457,7 @@
         setBusy(true, `Claude(${$('#gtd-model').value})가 생각하는 중… 보통 10~40초`);
         const d = await postJSON('/gtd/api/chat', { id: card.id, text, rule: card.rule, age: card.age,
             grp: grpOf(card, {}), summary: ($('#gtd-sum') && $('#gtd-sum').value.trim()) || '' });
-        if (S.cur !== card) { S.busy = false; return; }
+        if (S.cur !== card) { S.busy = false; if (d.action) { markDone(d.action); renderCards(); refreshSide(); } return; }
         setBusy(false);
         if (!d.ok) {
             const again = await api('/gtd/api/item/' + encodeURIComponent(card.id));
@@ -465,14 +465,12 @@
                 again.ok ? again.actions : []);
             return;
         }
+        // 말로 처리됐다: 목록·배지는 단추로 처리한 것과 같게 맞추고, 결과를 보도록 이 할 일은 열어 둔다
+        if (d.action) { markDone(d.action); renderCards(); refreshSide(); closeQ(); }
         const again = await api('/gtd/api/item/' + encodeURIComponent(card.id));
+        if (S.cur !== card) return;     // 다시 읽는 사이 다른 할 일을 열었으면 그 화면을 덮지 않는다
         renderThread(d.chat, null, again.ok ? again.actions : d.action ? [d.action] : []);
         if (!d.action) return;
-        // 말로 처리됐다: 목록·배지는 단추로 처리한 것과 같게 맞추고, 결과를 보도록 이 할 일은 열어 둔다
-        markDone(d.action);
-        renderCards();
-        refreshSide();
-        closeQ();
         if (!again.ok || !again.item || isSug(card)) return;
         const it = S.item = again.item;
         $('#gtd-ph-title').textContent = it.name;
