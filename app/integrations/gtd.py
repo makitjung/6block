@@ -77,14 +77,24 @@ _EXTRA_JXA = r'''
 function run(argv) {
   const T = Application("Things3"), real = argv[0].split("|"), skip = argv[1].split("|"), rec = argv[2];
   const ts = d => d ? d.getTime() / 1000 : 0;
+  const ymd = d => d.getFullYear() + "-" + String(d.getMonth() + 1).padStart(2, "0") + "-" + String(d.getDate()).padStart(2, "0");
+  const hand = (no, cr) => { const m = (no || "").match(/\[(\d{4}-\d{2}-\d{2}) 처리[^\]]*\]/g);
+    return m ? m[m.length - 1].slice(1, 11) : (cr ? ymd(cr) : ""); };
   const P = T.projects, pid = P.id(), pn = P.name(), pst = P.status(), isProj = new Set(pid);
   const bulk = (L, withProj) => { const id = L.id(); if (!id.length) return [];
     const nm = L.name(), cr = L.creationDate(), md = L.modificationDate(), no = L.notes(), tg = L.tagNames();
     return id.map((x, i) => { if (isProj.has(x)) return null;
       let pj = null;
       if (withProj) { try { const p = L.byId(x).project(); pj = p ? p.name() : null; } catch (e) {} }
-      return [x, nm[i], ts(cr[i]), ts(md[i]), (no[i] || "").slice(0, 300), pj, tg[i] || ""]; }).filter(Boolean); };
-  const out = {today: bulk(T.lists.byName("Today").toDos, true), projects: [], recurring: [], inbox_tags: {}};
+      return [x, nm[i], ts(cr[i]), ts(md[i]), (no[i] || "").slice(0, 300), pj, tg[i] || "", hand(no[i], cr[i])]; }).filter(Boolean); };
+  const out = {today: bulk(T.lists.byName("Today").toDos, true), projects: [], recurring: [], inbox_tags: {}, handoff: []};
+  // 다른 프로젝트로 넘긴 할 일(태그 '→…'): AIHub 'aihub passed' 장부와 같은 판정(열린 것, 넘긴 날=마지막 '[날짜 처리' 줄, 없으면 만든 날)
+  const hseen = new Set();
+  T.tags.name().filter(n => n.indexOf("→") === 0).forEach(n => T.tags.byName(n).toDos().forEach(t => {
+    if (t.status() !== "open" || hseen.has(t.id())) return;
+    hseen.add(t.id());
+    const a = t.activationDate();
+    out.handoff.push([t.id(), t.name(), t.tagNames(), hand(t.notes(), t.creationDate()), a ? ymd(a) : ""]); }));
   const IB = T.lists.byName("Inbox").toDos, ibid = IB.id(), ibtg = IB.tagNames();   // Inbox 태그(오늘의 2건에서 확인용 빼기)
   ibid.forEach((x, i) => { if (ibtg[i]) out.inbox_tags[x] = ibtg[i]; });
   pid.forEach((id, i) => { if (pst[i] !== "open") return;
@@ -112,14 +122,25 @@ def _load_extra() -> dict:
     d = json.loads(r.stdout)
     item = lambda rule, x, where: {"rule": rule, "id": x[0], "title": x[1], "where": where, "cts": int(x[2] or 0),
                                    "mts": int(x[3] or 0), "notes": re.sub(r"\s+", " ", re.sub(r"<[^>]+>", " ", x[4] or "")).strip()[:80]}
-    today = [dict(item("today", x, f"프로젝트:{x[5]}" if x[5] else "Today"), tags=x[6] if len(x) > 6 else "")
-             for x in d["today"]]
+    today = [dict(item("today", x, f"프로젝트:{x[5]}" if x[5] else "Today"), tags=x[6] if len(x) > 6 else "",
+                  since=x[7] if len(x) > 7 else "") for x in d["today"]]
     recurring = [item("recurring", x, RECURRING_PROJECT) for x in d["recurring"]]
     projects = [dict(item("project", x, f"영역:{x[5] or '-'}"), open_todos=[{"id": a, "name": b} for a, b in x[6]],
                      open_n=x[7]) for x in d["projects"]]
     # 다음 행동이 없는 프로젝트를 먼저, 그다음 남은 할 일이 적은 순
     projects.sort(key=lambda p: (p["open_n"] > 0, p["open_n"], p["cts"]))
-    return {"today": today, "projects": projects, "recurring": recurring, "inbox_tags": d.get("inbox_tags") or {}}
+    handoff = [{"id": x[0], "title": x[1], "tags": x[2], "since": x[3], "when": x[4]} for x in d.get("handoff") or []]
+    return {"today": today, "projects": projects, "recurring": recurring, "inbox_tags": d.get("inbox_tags") or {},
+            "handoff": handoff}
+
+
+PASS_PREFIX = "→"      # 다른 프로젝트로 넘긴 할 일의 Things 태그 머리(AIHub aihub_ext.PASS_TAG_PREFIX 와 같음)
+
+
+def handoff_tags(tags) -> list[str]:
+    """'→일상, 30m' → ['→일상']. Things 태그 글은 ', ' 로 이어져 온다."""
+    tg = tags.split(",") if isinstance(tags, str) else (tags or [])
+    return [t.strip() for t in tg if t.strip().startswith(PASS_PREFIX) and len(t.strip()) > 1]
 
 
 def candidates(force: bool = False) -> dict:
@@ -372,6 +393,8 @@ SYSTEM = """너는 매킷의 GTD 할 일 상담역이다. Things3 할 일 한 �
 답은 한국어 평문, 공손하게, 3~6문장. 마크다운 머리말·굵은 글씨·글머리표를 쓰지 않는다.
 속으로 GTD 질문을 적용한다: 이것은 무엇인가, 행동이 필요한가, 2분 안에 끝나는가, 위임할 일인가,
 다음 행동은 동사로 시작하는 몸 동작인가, 어디에 두어야 하는가. 다음 행동 문장은 '~하기' 처럼 구체적으로.
+할 일에 넘긴_곳(다른 프로젝트로 넘겨 그쪽이 진행 중)이 있으면 "'<제목>'은 <넘긴 곳>에서 N일째 진행 중입니다"를 먼저 말하고
+계속(이번엔 넘김 skip)·미루기(set_when)·접기(trash) 중에서 권한다.
 프로젝트(kind=project)는 open_todos(남은 할 일, id·name)를 보고, 남은 할 일 하나를 처리하거나(그 할 일의 id 를 target 에 넣는다)
 새 할 일을 추가하거나(add_next, 필요하면 date), 프로젝트 자체를 완료·Someday 로 권한다. 남은 할 일이 없으면 다음 행동 추가를 먼저 권한다.
 날짜가 정해진 일은 그날로(set_when) 권하고, 오늘 6블록 칸 요약을 보고 빈 시간을 한 줄 언급해도 된다(쓰지는 않는다).

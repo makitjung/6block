@@ -52,6 +52,7 @@
             </div>
             <a class="ghost-btn gtd-open" id="gtd-open" href="#" title="Things 에서 열기">Things</a>
         </header>
+        <div class="gtd-hand" id="gtd-hand" aria-live="polite" hidden></div>
         <div class="gtd-reason" id="gtd-reason" hidden><div class="gtd-reason-h">제안 근거</div><div id="gtd-reason-body"></div></div>
         <div class="gtd-ptodos" id="gtd-ptodos" hidden></div>
         <details class="gtd-notes" id="gtd-notes" hidden><summary>메모</summary><div id="gtd-notes-body"></div></details>
@@ -290,6 +291,17 @@
 .gtd-sug-acts button[data-sa="reject"] { color: var(--text-muted); opacity: .75; }
 .gtd-sug-acts button:hover { background: var(--surface-hover); }
 .gtd-sug-acts button:disabled { opacity: .5; }
+.gtd-pill.is-hand { background: var(--accent-soft); color: var(--accent-soft-text); }
+.gtd-pill.is-hand.is-old { background: var(--warm-soft); color: var(--warm); }
+.gtd-handsum { color: var(--text-soft); font-weight: 600; }
+.gtd-hand { background: var(--accent-soft); border-left: 4px solid var(--accent); border-radius: var(--r-md); padding: 10px 12px; font-size: 14px; line-height: 1.5; }
+.gtd-hand.is-ask { background: var(--warm-soft); border-left-color: var(--warm); }
+.gtd-hand[hidden] { display: none; }
+.gtd-hand-q { word-break: keep-all; overflow-wrap: anywhere; }
+.gtd-hand-a { display: flex; flex-wrap: wrap; align-items: center; gap: 6px; margin-top: 8px; }
+.gtd-hand-a button { min-height: 36px; padding: 0 14px; border: 1px solid var(--border); border-radius: 10px; background: var(--surface); color: var(--text); font-size: 13px; cursor: pointer; }
+.gtd-hand-a button.is-danger { color: var(--danger); border-color: var(--danger); }
+.gtd-hand-c { font-size: 13px; margin-right: 2px; }
 .gtd-pill.is-pick { background: var(--accent-soft); color: var(--accent-soft-text); }
 .gtd-pill.is-chk { background: var(--surface-3); color: var(--text-muted); }
 .gtd-chk-q { display: flex; align-items: center; gap: 6px; font-size: 12px; color: var(--text-muted); padding: 4px 2px 0; }

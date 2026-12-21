@@ -173,6 +173,15 @@
         </form>`;
     }
 
+    // 다른 프로젝트로 넘긴 할 일(→태그): '→일상 진행 중 · N일째', 3일이면 맨 위(서버가 올림), 7일이면 물어볼 것
+    function handTxt(h) {
+        return `→${h.to.join('·')} 진행 중` + (h.age == null ? '' : ` · ${h.age}일째`);
+    }
+    function handSumHTML() {
+        const h = S.data && S.data.handoff;
+        if (!h) return '';
+        return `<p class="gtd-sdhead gtd-handsum">${h.n ? `넘겨 둔 건 ${h.n}건` + (h.oldest != null ? `, 가장 오래된 것 ${h.oldest}일째` : '') : '넘겨 둔 건 없음'}</p>`;
+    }
     function cardHTML(x) {
         if (isSug(x)) return sugCardHTML(x);
         if (x.rule === 'recurring') return recCardHTML(x);
@@ -182,7 +191,8 @@
             <div class="gtd-ct">${esc(x.title || '(제목 없음)')}</div>
             <div class="gtd-cm"><span>${esc(x.where)}</span>${x.rule === 'project'
                 ? `<span class="gtd-pill${x.open_n ? '' : ' is-old'}">${x.open_n ? '남은 할 일 ' + x.open_n : '다음 행동 없음'}</span>`
-                : `<span class="gtd-pill${old}">${x.age}일째</span>`}${x.rule_label && S.group === 'daily' ? `<span>${esc(x.rule_label)}</span>` : ''}${x.pick ? '<span class="gtd-pill is-pick">오늘의 2건</span>' : ''}</div>
+                : x.handoff ? `<span class="gtd-pill is-hand${x.handoff.up ? ' is-old' : ''}">${esc(handTxt(x.handoff))}</span>${x.handoff.ask ? '<span class="gtd-pill is-old">물어볼 것</span>' : ''}`
+                    : `<span class="gtd-pill${old}">${x.age}일째</span>`}${x.rule_label && S.group === 'daily' ? `<span>${esc(x.rule_label)}</span>` : ''}${x.pick ? '<span class="gtd-pill is-pick">오늘의 2건</span>' : ''}</div>
             ${x.notes ? `<div class="gtd-cn">${esc(x.notes)}</div>` : ''}
         </button>`;
     }
@@ -193,6 +203,7 @@
         items.forEach((x) => { x._g = S.group; });
         const done = doneOf(S.group);
         const box = $('#gtd-cards');
+        const hs = S.group === 'daily' ? handSumHTML() : '';
         if (!items.length && !done.length && S.group !== 'recurring' && S.group !== 'daily') {
             const msg = { daily: '오늘 회차 항목과 Things Today 가 비었습니다(도서 반납은 뺍니다).',
                 inbox: 'Inbox 가 비었습니다.', projects: '진행 중인 프로젝트가 없습니다.', recurring: "Things '🔁 수시' 프로젝트에 할 일이 없습니다.",
@@ -211,7 +222,7 @@
             list = (sg.length ? sg.map(cardHTML).join('') : '<p class="gtd-empty">새 제안이 없습니다.</p>')
                 + (pk.length ? `<p class="gtd-sdhead">Inbox에서 오늘의 2건</p>` + pk.map(cardHTML).join('') : '');
         }
-        box.innerHTML = head + (items.length ? list : `<p class="gtd-empty">${S.group === 'recurring' ? "'🔁 수시' 에 할 일이 없습니다." : '남은 것이 없습니다.'}</p>`) + doneBlock(done);
+        box.innerHTML = hs + head + (items.length ? list : `<p class="gtd-empty">${S.group === 'recurring' ? "'🔁 수시' 에 할 일이 없습니다." : '남은 것이 없습니다.'}</p>`) + doneBlock(done);
         S.justDone = null;
     }
 
@@ -293,6 +304,7 @@
         $('#gtd-open').href = 'things:///show?id=' + encodeURIComponent(card.id);
         $('#gtd-notes').hidden = true;
         $('#gtd-reason').hidden = true;
+        handBox(card);
         $('#gtd-ptodos').hidden = true;
         $('#gtd-parent').hidden = !card.parent;
         if (card.parent) $('#gtd-parent').textContent = '← ' + card.parent.title;
@@ -360,6 +372,26 @@
             const t = todos.find((x) => x.id === b.dataset.tid);
             if (t) openItem({ id: t.id, title: t.name, where: '프로젝트:' + card.title, rule: 'project', age: 0, parent: card });
         };
+    }
+
+    // 넘긴 할 일을 열면 묻는 칸: 계속(이번엔 넘김)·미루기(날짜)·접기(휴지통, 한 번 더 확인)
+    function handBox(card) {
+        const box = $('#gtd-hand'), h = card && card.handoff;
+        if (!h || isSug(card)) { box.hidden = true; return; }
+        box.hidden = false;
+        box.classList.toggle('is-ask', !!h.ask);
+        box.innerHTML = `<div class="gtd-hand-q">'${esc(card.title)}'은 ${esc(h.to.join('·'))}에서 ${h.age == null ? '' : h.age + '일째 '}진행 중입니다.
+            ${h.ask ? '계속·미루기·접기 중 어떻게 할까요?' : '그쪽에서 처리하면 회차에서 빠집니다.'}</div>
+            <div class="gtd-hand-a"><button type="button" data-hd="keep">계속</button><button type="button" data-hd="later">미루기…</button>
+            <button type="button" data-hd="fold">접기</button></div>`;
+    }
+    function handAct(b) {
+        const k = b.dataset.hd, a = $('#gtd-hand .gtd-hand-a');
+        if (k === 'keep') act({ action: 'skip', label: '계속' });
+        else if (k === 'later') quick('set_when');
+        else if (k === 'fold') a.innerHTML = '<span class="gtd-hand-c">휴지통으로 보낼까요?</span><button type="button" class="is-danger" data-hd="yes">네</button><button type="button" data-hd="no">아니요</button>';
+        else if (k === 'yes') act({ action: 'trash', label: '접기' });
+        else handBox(S.cur);
     }
 
     function fmtTime(ts) {
@@ -921,6 +953,10 @@
             const say = e.target.closest('[data-say]'), un = e.target.closest('[data-tundo]');
             if (say) send(say.dataset.say);
             if (un && !S.busy) { un.disabled = true; const c = S.cur; undo(+un.dataset.tundo).then(() => { if (S.cur === c) openItem(c); }); }
+        });
+        $('#gtd-hand').addEventListener('click', (e) => {
+            const b = e.target.closest('[data-hd]');
+            if (b && !S.busy) handAct(b);
         });
         $('#gtd-recs').addEventListener('click', (e) => {
             const b = e.target.closest('.gtd-rec');

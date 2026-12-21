@@ -96,6 +96,13 @@ def candidates(force=False):
     return d
 
 
+def _hand_line(h):
+    """회차 맨 위 한 줄(탭과 같은 글)."""
+    if not h["n"]:
+        return "넘겨 둔 건 없음"
+    return f"넘겨 둔 건 {h['n']}건" + (f", 가장 오래된 것 {h['oldest']}일째" if h.get("oldest") is not None else "")
+
+
 def _line(c, g):
     bits = [c["id"], c["title"] or "(제목 없음)"]
     if g == "projects":
@@ -105,7 +112,9 @@ def _line(c, g):
         pass
     else:
         bits.append(c.get("where") or "")
-        bits.append(f"{c.get('age', 0)}일째")
+        h = c.get("handoff")
+        bits.append(f"→{'·'.join(h['to'])} 진행 중 · {h['age']}일째" + (" · 계속/미루기/접기 물을 것" if h.get("ask") else "")
+                    if h and h.get("age") is not None else f"→{'·'.join(h['to'])} 진행 중" if h else f"{c.get('age', 0)}일째")
     if c.get("notes"):
         bits.append("메모: " + " ".join(c["notes"].split())[:80])
     return "\t".join(b for b in bits if b)
@@ -120,6 +129,8 @@ def cmd_list(pos, opt):
     if opt.get("json"):
         out = {g: d.get(g, []) for g in groups}
         out["counts"] = d.get("counts", {})
+        if "daily" in groups:
+            out["handoff"] = d.get("handoff")
         return out
     return render(d, groups)
 
@@ -133,6 +144,8 @@ def render(d, groups):
         items = [c for c in d.get(g, []) if c["id"] not in done]
         n_done = sum(1 for r in dl if r.get("grp") == g)
         lines.append(f"[{NAME[g]}] 남은 {len(items)}건" + (f" · 오늘 처리 {n_done}건" if n_done else ""))
+        if g == "daily" and d.get("handoff"):
+            lines.append("  " + _hand_line(d["handoff"]))
         for c in items:
             lines.append(_line(c, g))
             if g == "projects":

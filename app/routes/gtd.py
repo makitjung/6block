@@ -112,7 +112,39 @@ def _age(x: dict) -> int:
 def _card(x: dict, **extra) -> dict:
     return {"id": x["id"], "title": x.get("title", ""), "where": x.get("where", ""),
             "rule": x.get("rule", ""), "rule_label": RULE_LABEL.get(x.get("rule"), ""),
-            "age": _age(x), "notes": (x.get("notes") or "")[:80], **extra}
+            "age": _age(x), "notes": (x.get("notes") or "")[:80], "tags": x.get("tags") or "", **extra}
+
+
+HAND_UP, HAND_ASK = 3, 7      # 넘긴 지 3일이면 회차 맨 위로, 7일이면 계속·미루기·접기를 묻는다(AIHub 넘어온 할 일 환기와 같음)
+
+
+def _hand_age(since: str, ts: float = 0) -> int | None:
+    """넘긴 날부터 오늘까지 날 수. 넘긴 날을 모르면 만든 시각(ts)으로, 그것도 없으면 None."""
+    try:
+        d = date.fromisoformat(since) if since else (
+            datetime.fromtimestamp(ts, gtd.KST).date() if ts else None)
+    except ValueError:
+        d = None
+    return max(0, (date.fromisoformat(_today()) - d).days) if d else None
+
+
+def _handoff(x: dict) -> dict | None:
+    """회차 카드의 '→일상 진행 중 · N일째' 자료. →태그가 없으면 None."""
+    tg = gtd.handoff_tags(x.get("tags"))
+    if not tg:
+        return None
+    age = _hand_age(x.get("since") or "", x.get("cts") or 0)
+    return {"to": [t[1:] for t in tg], "age": age, "up": (age or 0) >= HAND_UP, "ask": (age or 0) >= HAND_ASK}
+
+
+def _hand_summary(groups: dict) -> dict | None:
+    """회차 맨 위 한 줄: 넘겨 둔 열린 할 일 전체(날짜를 미룬 것은 그날까지 빼는 장부 규칙과 같게). 못 읽었으면 None."""
+    if "handoff" not in groups:
+        return None
+    today = _today()
+    ages = [_hand_age(x.get("since") or "") for x in groups["handoff"] if not x.get("when") or x["when"] <= today]
+    known = [a for a in ages if a is not None]
+    return {"n": len(ages), "oldest": max(known) if known else None}
 
 
 # 메뉴 배지: 오늘 '회차' 묶음 가운데 아직 처리 안 한 수. Things 는 느리므로(3~5초) 마지막으로 읽은 후보를 쓰고,
@@ -161,7 +193,7 @@ def _daily_cards(groups: dict, done: dict, today: str) -> list[dict]:
         if x["id"] in seen or x["id"] in done or _is_library(x, lib):
             continue
         seen.add(x["id"])
-        out.append(_card(x, state="open"))
+        out.append(_card(x, state="open", handoff=_handoff(x)))
     return out
 
 
@@ -279,8 +311,12 @@ def gtd_candidates(force: int = 0):
             "SELECT * FROM gtd_action WHERE day = ? AND undone_at IS NULL ORDER BY id", (today,))]
     lists = _apply_order({"daily": daily, "suggest": sug, "inbox": inbox, "projects": projects,
                           "recurring": recurring})
+    # 넘긴 지 3일 지난 것은 끌어 정한 순서보다 앞에, 오래된 것부터(묵은 넘긴 일이 아래에 묻히지 않게)
+    up = sorted([x for x in lists["daily"] if (x.get("handoff") or {}).get("up")], key=lambda x: -(x["handoff"]["age"] or 0))
+    lists["daily"] = up + [x for x in lists["daily"] if x not in up]
     return {"ok": True, "source": data["source"], "at": data["at"], "age": data.get("age", 0),
-            **lists, "done_list": done_list, "counts": counts, "done_today": len(done)}
+            **lists, "done_list": done_list, "counts": counts, "done_today": len(done),
+            "handoff": _hand_summary(groups)}
 
 
 ORDER_GROUPS = ("daily", "suggest", "inbox", "projects", "recurring")
@@ -422,6 +458,9 @@ def _prompt(snap: dict, rule: str, age: int, history: list[dict], conn) -> str:
         item["notes"] = (snap.get("notes") or "")[:1200]
         if snap.get("open_todos") is not None:
             item["open_todos"] = snap["open_todos"]
+        hand = gtd.handoff_tags(snap.get("tags"))
+        if hand:
+            item["넘긴_곳"] = [t[1:] for t in hand]     # 다른 프로젝트가 맡아 진행 중: 계속·미루기·접기 중에서 권한다
         head = [f"후보 규칙: {RULE_LABEL.get(rule, rule or '직접 고름')} · {age}일째",
                 "할 일(JSON 자료): " + json.dumps(item, ensure_ascii=False)]
     parts = [
