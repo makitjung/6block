@@ -46,7 +46,7 @@ def test_승인어로_읽는_말(t):
 
 
 @pytest.mark.parametrize("t", ["오케이?", "그렇게 하지 말고", "오케이 근데 내일로", "제안대로 하면 얼마나 걸려?", "제안 말고 내일로",
-                               "네", "아니 그대로 둬", "제안대로 하지 마", "대신 모레로", ""])
+                               "네", "아니 그대로 둬", "제안대로 하지 마", "대신 모레로", "", "그대로", "그렇게", "제안", "그대로 둬"])
 def test_승인어로_읽지_않는_말(t):
     assert not R._OK_RE.fullmatch(R._norm(t))
 
@@ -102,7 +102,7 @@ def test_실행하면_안_되는_execute(talk, text, ex):
     assert r["chat"][-1]["text"] == "이렇게 처리할까요?"
 
 
-@pytest.mark.parametrize("body", ["말씀하신 대로 21일로 정해 두겠습니다.", "내일로 옮겼습니다.", "완료 처리했습니다.", "그날로 잡아 둘게요."])
+@pytest.mark.parametrize("body", ["말씀하신 대로 21일로 정해 두겠습니다.", "내일로 옮겼습니다.", "완료 처리했습니다.", "휴지통에 버렸어요.", "그날로 잡아 둘게요."])
 def test_실행하지_않았는데_한_것처럼_쓰면_아직_안_했다고_밝힌다(talk, body):
     t = talk["say"]("음 글쎄", _reply(body, [REC]))["chat"][-1]["text"]
     assert "아직 Things 에 처리하지는 않았습니다" in t and t.endswith("이렇게 처리할까요?") and body not in t

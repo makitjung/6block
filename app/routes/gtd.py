@@ -20,7 +20,7 @@ from app.integrations.gtd import GtdError
 router = APIRouter()
 
 # Things 쓰기는 한 줄로 세운다. 같은 단추를 두 번 눌러 두 번 옮기거나, 처리와 되돌리기가 엇갈리지 않게.
-_WRITE_LOCK = threading.Lock()
+_WRITE_LOCK = threading.RLock()     # 대화 처리는 '그 사이 처리됐나' 확인과 실행을 한 잠금으로 묶는다(재진입)
 # 상담은 할 일마다 하나씩만(같은 할 일에 답이 오기 전에 또 보내면 거절).
 _CHAT_BUSY: set[str] = set()
 _CHAT_LOCK = threading.Lock()
@@ -458,13 +458,14 @@ def _prompt(snap: dict, rule: str, age: int, history: list[dict], conn) -> str:
 ASK = "이렇게 처리할까요?"
 _YES_RE = re.compile(r"(네+|넵|넹|예|응+|ㅇㅇ|그래요?|좋아요?|맞아요?)+")
 _NO_RE = re.compile(r"(아니요?|아뇨|아니야|ㄴㄴ|노|취소(해줘|할게요?)?|그만|됐어요?|하지마(세요)?|안할래요?|안해요?)+")
-_OK_RE = re.compile(r"(네|넵|예|응|그래|좋아요?)?(ㅇㅋ|오케이|오키|오케|ok|okay|"
-                    r"(그렇게|그대로|이대로|(네|니|너의|클로드)?(제안|추천)(한|해준)?(대로|으로))"
-                    r"(해|해줘요?|해주세요|하자|하죠|할게요?|진행해|진행해줘요?|진행해주세요|처리해|처리해줘요?|처리해주세요|부탁해요?)?)+")
+_DO = r"(해|해줘요?|해주세요|하자|하죠|할게요?|진행해|진행해줘요?|진행해주세요|처리해|처리해줘요?|처리해주세요|부탁해요?)"
+# '그대로'만으로는 '그냥 두라'는 뜻일 수 있어 '해줘' 같은 말이 붙어야 승인이다
+_OK_RE = re.compile(r"(네|넵|예|응|그래|좋아요?)?(ㅇㅋ|오케이|오키|오케|ok|okay|(그렇게|그대로|이대로)" + _DO +
+                    r"|(네|니|너의|클로드)?(제안|추천)(한|해준)?(대로|으로)" + _DO + r"?)+")
 # 확인 질문에는 '네' 말고 같은 처리를 다시 시키는 말도 승인이다. 그 밖의 말은 Claude 판단으로도 실행하지 않고 다시 묻는다
 _AGAIN_RE = {"trash": re.compile(r"(네|넵|예|응|어)?(휴지통(으로)?)?(보내|버려|지워|삭제해)(줘요?|주세요)?"),
              "complete": re.compile(r"(네|넵|예|응|어)?(완료|완료해|완료처리해|끝내)(줘요?|주세요)?")}
-_CLAIM_RE = re.compile(r"(했|됐|었|았|겼|꿨|뤘|웠|렸|냈|혔|뒀|놨)습니다|(두|놓|하|처리하|옮기|넣|미루|바꾸|보내|버리|정하|잡)겠습니다"
+_CLAIM_RE = re.compile(r"(했|됐|었|았|겼|꿨|뤘|웠|렸|냈|혔|뒀|놨|렀|뺐)(습니다|어요|네요|고요)|(두|놓|하|처리하|옮기|넣|미루|바꾸|보내|버리|정하|잡)겠습니다"
                        r"|둘게요|놓을게요|드리겠습니다|드릴게요|드렸습니다|할게요|미룰게요|옮길게요|넣을게요|보낼게요")
 _RETRY_SEC = 600        # 답을 못 받은 말을 빈칸 보내기로 다시 물을 때, 이 시간 안의 말만 지시로 본다
 
@@ -528,7 +529,12 @@ def _chat_place(tid: str, rec: dict, grp: str, summary: str):
     return _place_sync(tid, keys, "chat-tab", grp, summary)
 
 
-def _chat_exec(tid: str, rec: dict, rule: str, grp: str, summary: str, seen: int) -> dict:
+def _chat_exec(*args) -> dict:
+    with _WRITE_LOCK:
+        return _chat_exec_locked(*args)
+
+
+def _chat_exec_locked(tid: str, rec: dict, rule: str, grp: str, summary: str, seen: int) -> dict:
     """대화로 시킨 처리를 단추와 같은 함수로 실행한다. {"action", "warn"} · {"ask", "rec"} · {"error"}"""
     rec = {k: v for k, v in rec.items() if k != "summary"}
     if (rec.get("date") or "9") < _today():
