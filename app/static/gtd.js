@@ -299,7 +299,7 @@
         $('#gtd-squick').hidden = !sug;
         $('#gtd-open').hidden = sug;
         $('#gtd-ph-title').textContent = card.title;
-        $('#gtd-ph-meta').innerHTML = `<span>${esc(card.where)}</span><span class="gtd-pill">${card.age}일째</span>` +
+        $('#gtd-ph-meta').innerHTML = `<span>${esc(card.where)}</span><span class="gtd-pill">${card.handoff ? esc(handTxt(card.handoff)) : card.age + '일째'}</span>` +
             (card.rule_label ? `<span>${esc(card.rule_label)}</span>` : '');
         $('#gtd-open').href = 'things:///show?id=' + encodeURIComponent(card.id);
         $('#gtd-notes').hidden = true;
@@ -340,7 +340,8 @@
         meta.push(`<span>${esc(it.project ? '프로젝트: ' + it.project : (it.list || '') + (it.area ? ' · ' + it.area : ''))}</span>`);
         if (it.kind === 'project') meta.push('<span class="gtd-pill">프로젝트</span>');
         if (it.tags) meta.push(`<span class="gtd-pill">${esc(it.tags)}</span>`);
-        meta.push(`<span class="gtd-pill${card.age >= 30 ? ' is-old' : ''}">${card.age}일째</span>`);
+        meta.push(card.handoff ? `<span class="gtd-pill is-hand${card.handoff.up ? ' is-old' : ''}">${esc(handTxt(card.handoff))}</span>`   // 넘긴 건은 넘긴 날부터 센다
+            : `<span class="gtd-pill${card.age >= 30 ? ' is-old' : ''}">${card.age}일째</span>`);
         const closed = it.status !== 'open' || it.list === 'Trash';
         if (closed) meta.push(`<span class="gtd-pill">${it.list === 'Trash' ? '삭제됨' : '이미 완료'}</span>`);
         $$('#gtd-quick button').forEach((b) => { b.disabled = closed; });
