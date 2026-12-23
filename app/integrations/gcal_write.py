@@ -503,3 +503,41 @@ def list_reflection_events(start: date, end: date, *, strict=False) -> list[dict
         return _list_cache["items"] or []
     _list_cache.update({"at": now, "key": key, "items": out})
     return out
+
+
+# ---------------------------------------------------------------- 이관 처리됨 표시(2026-12-23)
+_DONE_MARK = "✓ "
+_ICAL_DATE_TAIL = re.compile(r"@\d{4}-\d{2}-\d{2}$")
+
+
+def api_event_id(link_event_id: str) -> str | None:
+    """연결 장부의 gcal_event_id('iCal UID@날짜')를 구글 API 이벤트 id 로 바꾼다. 해시 id 등 알 수 없으면 None."""
+    s = _ICAL_DATE_TAIL.sub("", (link_event_id or "").strip())
+    if s.endswith("@google.com"):
+        s = s[: -len("@google.com")]
+    return s if re.fullmatch(r"[A-Za-z0-9_-]{5,1024}", s or "") else None
+
+
+def mark_event_done(link_event_id: str, which: str = "events") -> dict:
+    """일정 제목 앞에 '✓ ' 를 붙인다(patch). 삭제하지 않고, 이미 ✓ 면 그대로 두며, 반복 일정은 건드리지 않는다.
+    돌려주는 값: {ok, why, changed}. 같은 일정에 여러 번 불러도 결과가 같다."""
+    eid = api_event_id(link_event_id)
+    if not eid:
+        return {"ok": False, "changed": False, "why": "이벤트 id 를 구글 id 로 바꿀 수 없음"}
+    if not write_enabled(which):
+        return {"ok": False, "changed": False, "why": "캘린더 쓰기 설정 없음"}
+    svc, cal = _svc(), calendar_id(which)
+    try:
+        ev = svc.events().get(calendarId=cal, eventId=eid).execute()
+        title = ev.get("summary") or ""
+        if ev.get("recurrence") or ev.get("recurringEventId"):
+            return {"ok": False, "changed": False, "why": "반복 일정은 회차별 처리가 어려워 건드리지 않음"}
+        if title.startswith(_DONE_MARK.strip()):
+            return {"ok": True, "changed": False, "why": "이미 처리됨 표시"}
+        svc.events().patch(calendarId=cal, eventId=eid, body={"summary": _DONE_MARK + title}).execute()
+        _list_cache["items"] = None
+        return {"ok": True, "changed": True, "why": ""}
+    except Exception as exc:
+        code = _http_status(exc)
+        return {"ok": False, "changed": False,
+                "why": "일정 캘린더에서 이 일정을 찾지 못함" if code == 404 else f"캘린더 호출 실패({code or type(exc).__name__})"}
