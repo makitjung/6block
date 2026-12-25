@@ -1347,3 +1347,37 @@ def api_day(date_str: str):
             "blocks": blocks_json,
         }
     )
+
+
+@router.get("/api/slots/{date_str}")
+def api_slots(date_str: str):
+    """그날 블록과 칸(계획·한 일·완료)을 JSON으로. 맥 앱 '한 일'(~/dev/hanil)이 읽는다."""
+    d = _parse_date(date_str)
+    if d is None:
+        return JSONResponse({"ok": False, "error": "bad-date"}, status_code=400)
+    with get_conn() as conn:
+        ensure_day_skeleton(conn, date_str)
+        blocks = conn.execute(
+            "SELECT * FROM blocks WHERE date = ? ORDER BY block_order", (date_str,)).fetchall()
+        slots = conn.execute(
+            "SELECT * FROM slots WHERE date = ? ORDER BY slot_index", (date_str,)).fetchall()
+        themes = {r["block_label"]: r["theme_text"] for r in conn.execute(
+            "SELECT block_label, theme_text FROM weekly_block_themes WHERE week_start = ?",
+            (week_start(d).strftime("%Y-%m-%d"),))}
+    return {
+        "date": date_str,
+        "blocks": [
+            {
+                "label": b["block_label"], "core": bool(b["is_core"]),
+                "start": b["start_time"], "end": b["end_time"],
+                "name": (b["name"] or "").strip() or (themes.get(b["block_label"]) or "").strip(),
+                "slots": [
+                    {"id": s["id"], "start": s["start_time"], "end": s["end_time"],
+                     "plan": (s["do_text"] or "").strip(), "did": (s["did_text"] or "").strip(),
+                     "done": bool(s["done"]), "linked": bool(s["things_id"])}
+                    for s in slots if s["block_id"] == b["id"]
+                ],
+            }
+            for b in blocks
+        ],
+    }

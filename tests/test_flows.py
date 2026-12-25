@@ -1822,3 +1822,24 @@ def test_정적파일_캐시_정책(client):
     assert "immutable" in with_v.headers.get("cache-control", "")
     assert without_v.headers.get("cache-control") == "no-cache"
     assert client.get("/today").headers.get("cache-control") == "no-cache"
+
+
+# -- 맥 앱 '한 일' 이 읽고 쓰는 길 -------------------------------------------------
+
+
+def test_칸_목록_창구로_읽고_한_일과_완료를_저장한다(client):
+    day = client.get(f"/api/slots/{TODAY}").json()
+    assert [b["label"] for b in day["blocks"]][:2] == ["B1", "B2"]
+    assert [b["core"] for b in day["blocks"]].count(True) == 6
+    s = day["blocks"][0]["slots"][0]
+    assert (s["did"], s["done"], s["linked"]) == ("", False, False)
+    ident = {"date": TODAY, "start_time": s["start"], "end_time": s["end"]}
+    did = {"entity": "slot", "field": "did_text", "id": s["id"], "expected_value": "", **ident}
+    assert client.post("/save/field", data={**did, "value": "독서"}).status_code == 200
+    assert client.post("/save/field", data={**did, "value": "독서"}).status_code == 200     # 다시 보내도 그대로
+    assert client.post("/save/field", data={**did, "value": "다른 글"}).status_code == 409  # 적힌 글은 지킨다
+    assert client.post(f"/slot/done/{s['id']}",
+                       data={"done": "1", "expected_value": "0", **ident}).status_code == 200
+    s = client.get(f"/api/slots/{TODAY}").json()["blocks"][0]["slots"][0]
+    assert (s["did"], s["done"]) == ("독서", True)
+    assert client.get("/api/slots/2026-13-45").status_code == 400
